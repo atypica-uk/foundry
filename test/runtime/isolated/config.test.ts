@@ -226,6 +226,47 @@ describe("resolveIsolatedConfig", () => {
     );
   });
 
+  it("accepts a shared-volume IPC root outside the workspace", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    const ipcRoot = path.join(root, "ipc-root");
+    mkdirSync(ipcRoot);
+
+    const resolved = resolveIsolatedConfig(
+      options({ ipcRoot }),
+      singleProviderPolicy("anthropic"),
+      agents,
+    );
+
+    expect(resolved.ipcRoot).toBe(realpathSync(ipcRoot));
+  });
+
+  it("rejects invalid IPC roots", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    const file = path.join(root, "ipc-file");
+    writeFileSync(file, "x");
+    const inside = path.join(workspace, "ipc");
+    mkdirSync(inside);
+
+    for (const ipcRoot of [
+      "relative/ipc",
+      path.join(root, "missing"),
+      file,
+      inside,
+      root,
+      "",
+    ]) {
+      expectCode(
+        () =>
+          resolveIsolatedConfig(
+            options({ ipcRoot }),
+            singleProviderPolicy("anthropic"),
+            agents,
+          ),
+        "INVALID_DESCRIPTOR",
+      );
+    }
+  });
+
   it("routes every configured provider and ignores unused credentials", () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
     vi.stubEnv("OPENAI_API_KEY", "sk-openai");

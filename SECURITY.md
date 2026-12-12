@@ -193,10 +193,11 @@ guard, broker plugin (when
 active), agents, models and control health are ready.
 
 The IPC directory must be visible to the daemon at the same path as the host. A
-sibling DinD or remote daemon without a shared filesystem fails closed at
-container start; the
+sibling DinD sidecar can share a volume via `runtime.ipcRoot` (an absolute,
+existing directory outside the workspace); a remote daemon or VM without a
+shared filesystem fails closed at container start. The
 [topology spike spec](docs/superpowers/specs/2026-12-12-isolated-transport-topologies.md)
-records the supported topologies and the planned exec-based relay (S7).
+records the supported topologies and the planned exec-based relay (S8).
 
 Even in isolated mode, the workspace is writable by default (including any
 `.env` or `.git/config` secrets); `workspace: { path, readOnly: true }` mounts

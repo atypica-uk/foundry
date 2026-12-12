@@ -576,14 +576,17 @@ runtime can share the path but fail to forward the container-created sockets.
 Both fail closed as `RUNTIME_BOOT_FAILED`; no partial trust domain starts.
 
 A shared IPC volume is trusted infrastructure; keep it inside the same host/user
-trust boundary. The planned exec-based relay (S7) carries the sockets over the
-Docker API, which is already the daemon boundary, and must keep the `FOUNDRY/1`
-handshake and per-instance tokens. Do not expose a TCP port for the transport.
+trust boundary. `runtime.ipcRoot` must be an absolute, existing directory
+outside the workspace. The planned exec-based relay (S8) carries the sockets
+over the Docker API, which is already the daemon boundary, and must keep the
+`FOUNDRY/1` handshake and per-instance tokens. Do not expose a TCP port for the
+transport.
 
 **Today:** supported on a local Linux daemon (and same-container privileged
-DinD). Sibling DinD without a shared volume, remote daemons without a shared
-path and Docker Desktop/Podman VMs are documented as unsupported; the manual
-topology probe reproduces the boundary.
+DinD); a sibling DinD with a shared volume can use `runtime.ipcRoot`. Sibling
+DinD without a shared volume, remote daemons without a shared path and Docker
+Desktop/Podman VMs are documented as unsupported; the manual topology probe
+reproduces the boundary.
 
 ## 5. What Foundry does not protect against
 

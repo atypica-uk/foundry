@@ -29,6 +29,7 @@ type RuntimeOptions =
       mode: "isolated";
       image?: string;             // default: packaged GHCR digest, or foundry/isolated:dev in a source checkout
       pull?: boolean;             // pull the packaged default image when absent; default true
+      ipcRoot?: string;           // root for the IPC directory on a shared volume (sibling DinD)
       containerCommand?: string;
       workspace?: string | { path: string; readOnly?: boolean };
       labels?: Record<string, string>;
@@ -90,16 +91,35 @@ directory at the same path as the host, and the host must see the sockets.
 |---|---|
 | Local Linux Docker/Podman daemon on the same filesystem | Supported |
 | Same-container privileged DinD | Expected supported (shared filesystem) |
-| Sibling DinD with a shared IPC volume at the same path | Not exposed yet; S7 |
+| Sibling DinD with a shared IPC volume at the same path | Supported with `runtime.ipcRoot` (see below) |
 | Sibling DinD or remote `DOCKER_HOST` without a shared path | Not supported; container start fails |
 | Docker Desktop / Podman VM | Not supported; readiness fails (FUP-22) |
 
 The [topology probe](../../scripts/isolated-topology-spike.sh) and the manual
 `Topology spike` workflow reproduce the boundary; the
 [spike spec](../superpowers/specs/2026-12-12-isolated-transport-topologies.md)
-records the evidence and the S7 transport design. Host-side repository capture
+records the evidence and the S8 exec-relay design. Host-side repository capture
 in embedded/client mode uses a one-shot container over stdout and does work on
 Docker Desktop.
+
+### Shared-volume IPC root
+
+A sibling DinD sidecar can use isolated mode when the host process and the
+daemon share a volume at the same path. Set `runtime.ipcRoot` to a directory on
+that volume:
+
+```ts
+runtime: { mode: "isolated", ipcRoot: "/shared/foundry-ipc" }
+```
+
+The directory must be absolute, exist, be writable by the host user, be outside
+the workspace, and keep the socket paths short. The same path must be mounted
+into the daemon's containers; for example, a pod can mount an `emptyDir` into
+both the job container and the dind sidecar. The host creates a
+`foundry-ipc-*` subdirectory there, so the host and the containers see the
+server, control, proxy and broker sockets. This covers sibling DinD with a
+shared volume; remote daemons and VM-backed runtimes that do not share the
+filesystem still need the S8 exec relay.
 
 ```ts
 const foundry = await createFoundry({

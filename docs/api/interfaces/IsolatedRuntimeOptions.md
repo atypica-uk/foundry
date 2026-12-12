@@ -22,6 +22,16 @@ Options for the credential-free container runtime; the agent has no network and 
 
 ***
 
+### ipcRoot?
+
+> `optional` **ipcRoot?**: `string`
+
+Root directory for the isolated IPC directory. Use a path on a volume
+shared by the host process and a sibling Docker-in-Docker daemon. Must be
+an absolute, existing directory outside the workspace.
+
+***
+
 ### labels?
 
 > `optional` **labels?**: `Record`\<`string`, `string`\>

@@ -21,6 +21,12 @@ export interface IsolatedRuntimeOptions {
    * `image` values are never pulled. Defaults to true.
    */
   pull?: boolean;
+  /**
+   * Root directory for the isolated IPC directory. Use a path on a volume
+   * shared by the host process and a sibling Docker-in-Docker daemon. Must be
+   * an absolute, existing directory outside the workspace.
+   */
+  ipcRoot?: string;
   containerCommand?: string;
   /** The workspace path, or an object enabling a read-only mount. */
   workspace?: string | IsolatedWorkspaceOptions;
