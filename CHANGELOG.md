@@ -2,6 +2,13 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.8](https://github.com/atypica-uk/foundry/compare/v0.2.7...v0.2.8) (2026-12-12)
+
+
+### Features
+
+* add read-only Git history tools ([#191](https://github.com/atypica-uk/foundry/issues/191)) ([ac622a1](https://github.com/atypica-uk/foundry/commit/ac622a1b51acacc59ff56d8959dfcd25407e00c3))
+
 ## [0.2.7](https://github.com/atypica-uk/foundry/compare/v0.2.6...v0.2.7) (2026-12-12)
 
 
