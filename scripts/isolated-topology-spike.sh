@@ -29,21 +29,29 @@ echo "DOCKER_HOST: ${DOCKER_HOST:-<default>}"
 echo "bind source: $DIR"
 echo "image: $IMAGE"
 
-docker run -d --name "$NAME" --network none --user 0:0 \
+result="hidden"
+if ! run_output=$(docker run -d --name "$NAME" --network none --user 0:0 \
   --mount "type=bind,source=$DIR,destination=/ipc" \
   --entrypoint node "$IMAGE" -e '
     const net = require("node:net");
     net.createServer((socket) => socket.end()).listen("/ipc/test.sock");
-  ' >/dev/null
-
-result="hidden"
-for _ in $(seq 1 50); do
-  if [ -S "$DIR/test.sock" ]; then
-    result="visible"
-    break
+  ' 2>&1); then
+  if grep -q "bind source path does not exist" <<<"$run_output"; then
+    echo "daemon could not see the bind source: $run_output"
+    result="hidden"
+  else
+    echo "$run_output" >&2
+    exit 1
   fi
-  sleep 0.1
-done
+else
+  for _ in $(seq 1 50); do
+    if [ -S "$DIR/test.sock" ]; then
+      result="visible"
+      break
+    fi
+    sleep 0.1
+  done
+fi
 
 echo "RESULT: $result"
 if [ "$result" != "$EXPECT" ]; then
