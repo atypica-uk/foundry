@@ -2,6 +2,13 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.5](https://github.com/atypica-uk/foundry/compare/v0.2.4...v0.2.5) (2026-12-12)
+
+
+### Features
+
+* publish and pin the isolated image ([#167](https://github.com/atypica-uk/foundry/issues/167)) ([2ac7c0f](https://github.com/atypica-uk/foundry/commit/2ac7c0fb8b2f0b9a150c7f0c3150f5c8400d18bd))
+
 ## [0.2.4](https://github.com/atypica-uk/foundry/compare/v0.2.3...v0.2.4) (2026-12-08)
 
 
