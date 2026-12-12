@@ -161,6 +161,9 @@ const foundry = await createFoundry({
   from `isolated/` and always rebuilds. The gated isolated integration test
   labels its build with a content hash (`foundry.source`) and rebuilds when the
   hash no longer matches `isolated/` or the host `src/runtime/isolated/` code.
+  The GHCR package must be public for anonymous pulls; the release workflow
+  attempts to set it, but an organisation owner may need to confirm it once in
+  the package settings.
 - The image is a non-root Node 26.4+ Debian slim with `git`, `ca-certificates`,
   `ripgrep` and `pnpm`. It does not include `mise`; use the project's npm/pnpm
   scripts against dependencies already present in the workspace, or a custom
