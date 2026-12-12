@@ -180,7 +180,7 @@ jobs:
           gh api --method PATCH \
             "/orgs/atypica-uk/packages/container/foundry-isolated" \
             -f visibility=public >/dev/null \
-            || echo "Set the GHCR package visibility to public manually"
+            || echo "Set the GHCR package visibility to public manually at https://github.com/orgs/atypica-uk/packages/container/foundry-isolated/settings"
       - name: Stop after the image dry run
         if: ${{ inputs.dry_run }}
         run: echo "Dry run complete; the package was not published."
