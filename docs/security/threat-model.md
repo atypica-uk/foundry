@@ -566,6 +566,25 @@ bearer token is not reusable against another project through this proxy.
 trusted host, scope the service account narrowly, and treat the Vertex endpoint
 as a trusted model egress destination.
 
+### T20. IPC transport across daemon boundaries
+
+The host reaches the agent, control server and proxy through Unix sockets on a
+bind-mounted IPC directory. The Docker/Podman daemon must see that directory at
+the same path as the host. A sibling DinD sidecar or remote `DOCKER_HOST` that
+cannot see it rejects the bind mount before the container starts; a VM-backed
+runtime can share the path but fail to forward the container-created sockets.
+Both fail closed as `RUNTIME_BOOT_FAILED`; no partial trust domain starts.
+
+A shared IPC volume is trusted infrastructure; keep it inside the same host/user
+trust boundary. The planned exec-based relay (S7) carries the sockets over the
+Docker API, which is already the daemon boundary, and must keep the `FOUNDRY/1`
+handshake and per-instance tokens. Do not expose a TCP port for the transport.
+
+**Today:** supported on a local Linux daemon (and same-container privileged
+DinD). Sibling DinD without a shared volume, remote daemons without a shared
+path and Docker Desktop/Podman VMs are documented as unsupported; the manual
+topology probe reproduces the boundary.
+
 ## 5. What Foundry does not protect against
 
 - Embedded and client modes provide no filesystem, process, network or
@@ -770,6 +789,9 @@ Isolated mode:
 - **Daemon and image trust.** Docker/Podman, the registry, the image build and a
   caller-supplied image are trusted. The packaged image is pinned by digest; a
   custom image is never pulled.
+- **Daemon topology.** A shared IPC volume, a remote Docker API and a daemon
+  that can see the IPC directory are trusted. A daemon that cannot see it fails
+  closed at container start.
 - **Registry and image supply chain.** The packaged image is pinned by digest,
   but GHCR, the release workflow and the Dockerfile are trusted inputs. A
   compromised registry account or build can publish a malicious digest that a
