@@ -1167,9 +1167,12 @@ export async function startContainerSet(
   const uid = options.uid ?? identity.uid;
   const gid = options.gid ?? identity.gid;
   const signals = options.signals ?? processSignalSource();
+  const ipcRoots =
+    options.ipcRoots ??
+    (resolved.ipcRoot === undefined ? defaultIpcRoots() : [resolved.ipcRoot]);
   const ipcDir = createIpcDirectory(
     resolved.workspace,
-    options.ipcRoots ?? defaultIpcRoots(),
+    ipcRoots,
     ownerPID,
     resolved.instanceID,
   );

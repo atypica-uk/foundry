@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { lstatSync, realpathSync } from "node:fs";
+import { accessSync, constants, lstatSync, realpathSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import path from "node:path";
 import type {
@@ -129,6 +129,8 @@ export interface ResolvedIsolatedConfig {
   workspace: string;
   /** Whether the workspace is bind-mounted read-only into the agent container. */
   workspaceReadOnly: boolean;
+  /** The configured root for the isolated IPC directory, when set. */
+  ipcRoot?: string;
   /** Extra caller-supplied labels applied to containers and the network. */
   labels: Record<string, string>;
   serverPassword: string;
@@ -304,6 +306,49 @@ function resolveWorkspace(candidate: string): string {
   return canonical;
 }
 
+function within(parent: string, child: string): boolean {
+  const relative = path.relative(parent, child);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+function resolveIpcRoot(value: unknown, workspace: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.trim() === "") {
+    invalid('Isolated runtime option "ipcRoot" must be a non-empty string');
+  }
+  if (!path.isAbsolute(value)) {
+    invalid('Isolated runtime option "ipcRoot" must be an absolute path');
+  }
+  const resolved = path.resolve(value);
+  let stats: ReturnType<typeof statSync>;
+  try {
+    stats = statSync(resolved);
+  } catch (error) {
+    invalid(`Isolated runtime option "ipcRoot" does not exist: ${resolved}`, error);
+  }
+  if (!stats.isDirectory()) {
+    invalid(`Isolated runtime option "ipcRoot" is not a directory: ${resolved}`);
+  }
+  let canonical: string;
+  try {
+    canonical = realpathSync(resolved);
+  } catch (error) {
+    invalid(`Isolated runtime option "ipcRoot" is not accessible: ${resolved}`, error);
+  }
+  if (within(workspace, canonical)) {
+    invalid('Isolated runtime option "ipcRoot" must be outside the workspace');
+  }
+  if (within(canonical, workspace)) {
+    invalid('Isolated runtime option "ipcRoot" must not contain the workspace');
+  }
+  try {
+    accessSync(canonical, constants.W_OK);
+  } catch (error) {
+    invalid(`Isolated runtime option "ipcRoot" is not writable: ${canonical}`, error);
+  }
+  return canonical;
+}
+
 function credentialFor(
   providerID: string,
   explicit: Record<string, unknown>,
@@ -473,6 +518,7 @@ export function resolveIsolatedConfig(
   const workspaceOption = resolveWorkspaceOption(options.workspace);
   const workspace = resolveWorkspace(workspaceOption.path);
   const workspaceReadOnly = workspaceOption.readOnly;
+  const ipcRoot = resolveIpcRoot(options.ipcRoot, workspace);
   const labels = resolveLabels(options.labels);
   if (workspaceReadOnly) {
     for (const agent of agents) {
@@ -600,6 +646,7 @@ export function resolveIsolatedConfig(
     command,
     workspace,
     workspaceReadOnly,
+    ...(ipcRoot === undefined ? {} : { ipcRoot }),
     labels,
     serverPassword: randomBytes(32).toString("base64url"),
     proxyToken: randomBytes(32).toString("base64url"),

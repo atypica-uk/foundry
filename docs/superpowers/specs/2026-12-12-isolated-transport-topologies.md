@@ -49,7 +49,7 @@ Evidence: [run 48997046758](https://github.com/atypica-uk/foundry/actions/runs/4
 |---|---|---|
 | Local Linux Docker/Podman daemon on the same filesystem | **Supported** | Host and daemon see the same path; `RESULT: visible`. |
 | Same-container privileged DinD (host process and daemon share a filesystem) | **Expected supported** | Same mount namespace; not exercised in the probe workflow. |
-| Sibling DinD with a shared IPC volume at the same path | **Not exposed today** | Logically works if both the host process and the daemon see the volume, but the public runtime API has no IPC-root option; the host process must also run in the same volume namespace. |
+| Sibling DinD with a shared IPC volume at the same path | **Supported with `runtime.ipcRoot`** | Implemented as S7; the host and daemon see the same volume, including all four sockets. |
 | Sibling DinD without a shared volume | **Not supported** | The daemon rejects the bind mount: `invalid mount config for type "bind": bind source path does not exist`; container start fails. |
 | Remote `DOCKER_HOST` without a shared path | **Not supported** | Same bind-source failure; the host path does not exist on the daemon. |
 | Remote daemon with a network filesystem | **Not expected** | Unix sockets are not portable over network filesystems; not tested. |
@@ -79,20 +79,26 @@ previous "local or remote" wording was therefore too broad.
   shared path, and Docker Desktop/Podman VMs as unsupported; they fail closed.
 - Track the transport work as **S7** rather than expanding this spike.
 
-## 5. Follow-up transport (S7)
+## 5. Follow-up transport (S7/S8)
 
-### 5.1 Interim: shared IPC root
+### 5.1 Interim: shared IPC root (implemented as S7)
 
-Expose `runtime.ipcRoot` (or an equivalent) so the IPC directory can be created
-on a path visible to both the host process and the daemon. Document a
-shared-volume topology for sibling DinD, for example a pod/CI job where the host
-process and the DinD sidecar mount the same volume at the same path.
+Expose `runtime.ipcRoot` so the IPC directory can be created on a path visible
+to both the host process and the daemon. Document a shared-volume topology for
+sibling DinD, for example a pod/CI job where the host process and the DinD
+sidecar mount the same volume at the same path.
 
 This is a small change and covers deployments that can arrange a shared volume.
 It does not help a remote daemon without a shared filesystem, or Docker
 Desktop/Podman VMs.
 
-### 5.2 Recommended: exec-based socket relay
+Implemented as `runtime.ipcRoot`: an absolute, existing, writable directory
+outside the workspace. The host creates a `foundry-ipc-*` subdirectory under
+it; all four sockets (server, control, proxy and broker) are on the shared
+volume. A sibling DinD sidecar with a shared volume now works. The exec relay
+remains S8.
+
+### 5.2 Recommended: exec-based socket relay (S8)
 
 Add a small relay to the image:
 
@@ -146,10 +152,9 @@ unless a relay over the Docker API proves unworkable.
 - The runtime guide documents the supported and unsupported topologies and links
   here.
 - The topology probe and manual workflow reproduce the boundary.
-- S7 tracks the transport design/implementation (shared `ipcRoot` interim and
-  exec relay).
+- S7 delivered the shared `ipcRoot`; S8 tracks the exec relay.
 - The full gated isolated suite continues to run on a local Linux daemon; the
-  DinD/remote suite is enabled when the S7 transport lands.
+  DinD/remote suite is enabled when the S8 transport lands.
 
 ## 8. Reproduction
 
@@ -164,3 +169,11 @@ DOCKER_HOST=tcp://host:2375 SPIKE_EXPECT=hidden \
 # The manual two-topology workflow
 gh workflow run topology-spike.yml --ref main
 ```
+
+## 9. Implementation update (2026-12-12)
+
+`runtime.ipcRoot` shipped. It accepts an absolute, existing, writable directory
+outside the workspace; the host creates a `foundry-ipc-*` subdirectory under
+it. A host process and a DinD sidecar that share the volume at the same path
+see all four sockets, including the broker. S7 is Done; S8 tracks the exec
+relay for remote `DOCKER_HOST` and VM-backed runtimes.
