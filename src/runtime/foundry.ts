@@ -817,7 +817,11 @@ export async function createFoundry(
       await runtime.sessions.switchAgent({ sessionID, agent: descriptor.id });
       await runtime.sessions.switchModel({
         sessionID,
-        model: { providerID: model.providerID, id: model.modelID },
+        model: {
+          providerID: model.providerID,
+          id: model.modelID,
+          ...(model.variant === undefined ? {} : { variant: model.variant }),
+        },
       });
       return { ok: true, sessionID, created: createdSessionID !== undefined };
     } catch (error) {

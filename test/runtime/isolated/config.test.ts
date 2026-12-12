@@ -22,7 +22,11 @@ import {
   type IsolatedRuntimeOptions,
 } from "../../../src/runtime/isolated/config";
 import { buildManifest } from "../../../src/runtime/isolated/manifest";
-import type { CredentialSource, ProviderRoute } from "../../../src/plugins/contract";
+import type {
+  CredentialSource,
+  ModelMetadata,
+  ProviderRoute,
+} from "../../../src/plugins/contract";
 
 const policy = {
   tiers: {
@@ -40,6 +44,10 @@ const agents = [
 function singleProviderPolicy(providerID: string, modelID = "model"): typeof policy {
   const model = { providerID, modelID };
   return { tiers: { fast: model, balanced: model, powerful: model }, defaultTier: "balanced" };
+}
+
+function metadata(id = "model"): ModelMetadata {
+  return { id, contextWindow: 128_000, maxOutputTokens: 8_192 };
 }
 
 function expectCode(fn: () => unknown, code: string): void {
@@ -357,6 +365,7 @@ describe("resolveIsolatedConfig", () => {
           providerBaseURLs: { acme: "https://acme.test/v1" },
           credentials: { acme: "acme-key" },
         },
+        modelMetadata: { acme: [metadata()] },
       }),
       singleProviderPolicy("acme"),
       agents,
@@ -366,6 +375,7 @@ describe("resolveIsolatedConfig", () => {
       baseURL: "https://acme.test/v1",
       auth: { type: "bearer" },
       modelPaths: ["*"],
+      models: { model: metadata() },
     });
     expect(resolved.credentials).toEqual({ acme: "acme-key" });
   });
@@ -381,6 +391,7 @@ describe("resolveIsolatedConfig", () => {
     const resolved = resolveIsolatedConfig(
       options({
         proxy: { providerBaseURLs: { ollama: "http://127.0.0.1:11434/v1" } },
+        modelMetadata: { ollama: [metadata()] },
       }),
       singleProviderPolicy("ollama"),
       agents,
@@ -390,6 +401,7 @@ describe("resolveIsolatedConfig", () => {
       baseURL: "http://127.0.0.1:11434/v1",
       auth: { type: "none" },
       modelPaths: ["*"],
+      models: { model: metadata() },
     });
     expect(resolved.credentials).toEqual({});
   });
@@ -580,11 +592,13 @@ describe("resolveIsolatedConfig", () => {
 
       const providerBaseURLs: Record<string, string> = Object.create(null);
       const credentials: Record<string, string> = Object.create(null);
+      const modelMetadata: Record<string, ModelMetadata[]> = Object.create(null);
       providerBaseURLs[providerID] = "https://custom.test/v1";
       credentials[providerID] = "custom-key";
+      modelMetadata[providerID] = [metadata()];
 
       const resolved = resolveIsolatedConfig(
-        options({ proxy: { providerBaseURLs, credentials } }),
+        options({ proxy: { providerBaseURLs, credentials }, modelMetadata }),
         singleProviderPolicy(providerID),
         agents,
       );
@@ -594,6 +608,7 @@ describe("resolveIsolatedConfig", () => {
         baseURL: "https://custom.test/v1",
         auth: { type: "bearer" },
         modelPaths: ["*"],
+        models: { model: metadata() },
       });
       expect(Object.hasOwn(resolved.credentials, providerID)).toBe(true);
       expect(resolved.credentials[providerID]).toBe("custom-key");
@@ -847,6 +862,135 @@ describe("resolveIsolatedConfig", () => {
     ).rejects.toMatchObject({ code: "INVALID_DESCRIPTOR" });
   });
 
+  it("requires metadata for every used model on a plugin route", () => {
+    const route: ProviderRoute = {
+      providerID: "acme",
+      baseURL: "https://acme.test/v1",
+      modelPaths: ["/v1/chat"],
+      auth: { type: "bearer" },
+      credential: "acme-key",
+    };
+
+    expectCode(
+      () => resolveIsolatedConfig(options(), singleProviderPolicy("acme"), agents, [], [route]),
+      "MODEL_UNAVAILABLE",
+    );
+  });
+
+  it("lets a plugin route inherit a catalog through canonical without metadata", () => {
+    const route: ProviderRoute = {
+      providerID: "vertex-local",
+      baseURL: "https://vertex.test/v1",
+      modelPaths: ["/v1/models/*"],
+      auth: { type: "bearer" },
+      credential: "vertex-key",
+      canonical: "googleVertex",
+    };
+
+    const resolved = resolveIsolatedConfig(
+      options(),
+      singleProviderPolicy("vertex-local"),
+      agents,
+      [],
+      [route],
+    );
+
+    expect(resolved.routes["vertex-local"]).toEqual({
+      baseURL: "https://vertex.test/v1",
+      auth: { type: "bearer" },
+      modelPaths: ["/v1/models/*"],
+      canonical: "googleVertex",
+    });
+  });
+
+  it("accepts an aliased used model and rejects malformed metadata", () => {
+    const route: ProviderRoute = {
+      providerID: "acme",
+      baseURL: "https://acme.test/v1",
+      modelPaths: ["/v1/chat"],
+      auth: { type: "bearer" },
+      credential: "acme-key",
+      models: [{ id: "canonical", aliases: ["model"], contextWindow: 8_000, maxOutputTokens: 1_000 }],
+    };
+
+    const resolved = resolveIsolatedConfig(
+      options(),
+      singleProviderPolicy("acme"),
+      agents,
+      [],
+      [route],
+    );
+    expect(resolved.routes.acme?.models?.canonical?.id).toBe("canonical");
+
+    const duplicate: ProviderRoute = {
+      ...route,
+      models: [
+        { id: "model", contextWindow: 8_000, maxOutputTokens: 1_000 },
+        { id: "model", contextWindow: 8_000, maxOutputTokens: 1_000 },
+      ],
+    };
+    expectCode(
+      () =>
+        resolveIsolatedConfig(options(), singleProviderPolicy("acme"), agents, [], [duplicate]),
+      "INVALID_DESCRIPTOR",
+    );
+  });
+
+  it("lets runtime metadata override plugin metadata for the same id", () => {
+    const route: ProviderRoute = {
+      providerID: "acme",
+      baseURL: "https://acme.test/v1",
+      modelPaths: ["/v1/chat"],
+      auth: { type: "bearer" },
+      credential: "acme-key",
+      models: [{ id: "model", contextWindow: 8_000, maxOutputTokens: 1_000 }],
+    };
+
+    const resolved = resolveIsolatedConfig(
+      options({
+        modelMetadata: {
+          acme: [{ id: "model", contextWindow: 16_000, maxOutputTokens: 2_000 }],
+        },
+      }),
+      singleProviderPolicy("acme"),
+      agents,
+      [],
+      [route],
+    );
+
+    expect(resolved.routes.acme?.models?.model).toEqual({
+      id: "model",
+      contextWindow: 16_000,
+      maxOutputTokens: 2_000,
+    });
+  });
+
+  it("keeps metadata optional for a built-in provider and rejects malformed runtime metadata", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    const resolved = resolveIsolatedConfig(
+      options(),
+      singleProviderPolicy("anthropic"),
+      agents,
+    );
+    expect(resolved.routes.anthropic?.models).toBeUndefined();
+
+    for (const modelMetadata of [
+      { anthropic: [{ id: "m", contextWindow: 0, maxOutputTokens: 1 }] },
+      { anthropic: "nope" },
+      [],
+    ]) {
+      expectCode(
+        () =>
+          resolveIsolatedConfig(
+            options({ modelMetadata: modelMetadata as never }),
+            singleProviderPolicy("anthropic"),
+            agents,
+          ),
+        "INVALID_DESCRIPTOR",
+      );
+    }
+  });
+
   it("accepts a plugin route with a static credential", () => {
     const route: ProviderRoute = {
       providerID: "acme",
@@ -854,6 +998,7 @@ describe("resolveIsolatedConfig", () => {
       modelPaths: ["/v1/chat"],
       auth: { type: "bearer" },
       credential: "acme-key",
+      models: [metadata()],
     };
 
     const resolved = resolveIsolatedConfig(
@@ -868,6 +1013,7 @@ describe("resolveIsolatedConfig", () => {
       baseURL: "https://acme.test/v1",
       auth: { type: "bearer" },
       modelPaths: ["/v1/chat"],
+      models: { model: metadata() },
     });
     expect(resolved.credentials).toEqual({ acme: "acme-key" });
   });
@@ -879,6 +1025,7 @@ describe("resolveIsolatedConfig", () => {
       modelPaths: ["/plugin/chat"],
       auth: { type: "header", header: "x-api-key" },
       credential: "plugin-key",
+      models: [metadata()],
     };
 
     const resolved = resolveIsolatedConfig(
@@ -898,6 +1045,7 @@ describe("resolveIsolatedConfig", () => {
       baseURL: "https://runtime.test/v1",
       auth: { type: "header", header: "x-api-key" },
       modelPaths: ["/plugin/chat"],
+      models: { model: metadata() },
     });
     expect(resolved.credentials).toEqual({ acme: "runtime-key" });
   });
@@ -915,6 +1063,7 @@ describe("resolveIsolatedConfig", () => {
       baseURL: "https://acme.test/v1",
       modelPaths: ["/v1/chat"],
       auth: { type: "bearer" },
+      models: [metadata()],
     };
 
     const resolved = resolveIsolatedConfig(
@@ -964,6 +1113,7 @@ describe("resolveIsolatedConfig", () => {
       baseURL: "http://127.0.0.1:11434/v1",
       modelPaths: ["*"],
       auth: { type: "none" },
+      models: [metadata()],
     };
 
     const resolved = resolveIsolatedConfig(
@@ -978,6 +1128,7 @@ describe("resolveIsolatedConfig", () => {
       baseURL: "http://127.0.0.1:11434/v1",
       auth: { type: "none" },
       modelPaths: ["*"],
+      models: { model: metadata() },
     });
     expect(resolved.credentials.local).toBeUndefined();
   });

@@ -132,11 +132,14 @@ const foundry = await createFoundry({
     // image: "foundry/isolated:dev",
     proxy: {
       credentials: { anthropic: process.env.ANTHROPIC_API_KEY! },
-      // Ollama and unlisted providers need a reachable route:
+      // Ollama and unlisted providers need a reachable route and metadata:
       // providerBaseURLs: { ollama: "http://host.docker.internal:11434" },
       // host.docker.internal works for a local Docker Desktop daemon; a remote
       // Docker host needs an address reachable from that host.
     },
+    // modelMetadata: {
+    //   ollama: [{ id: "llama3.2", contextWindow: 131_072, maxOutputTokens: 8_192 }],
+    // },
   },
 });
 ```
@@ -258,9 +261,10 @@ stopping the executor. A source without `expiresAt` is treated as static for the
 run. Static strings keep their current behaviour.
 
 `ollama` requires an explicit `proxy.providerBaseURLs.ollama` route or a plugin
-route and usually has no key. Any other provider ID needs a route and a
-credential. Overrides for known providers change only the upstream URL; their
-registry auth and model paths still apply. Base URLs must be `http`/`https`,
+route and usually has no key. It also needs `modelMetadata` for each used model
+because there is no bundled catalog for a local model. Any other provider ID
+needs a route and a credential. Overrides for known providers change only the
+upstream URL; their registry auth and model paths still apply. Base URLs must be `http`/`https`,
 with no embedded credentials, query or fragment.
 
 > **Custom route scope.** Ollama and unlisted providers use a `*` model-path
@@ -278,6 +282,72 @@ live in a mode-0600 credentials file in the executor-owned IPC directory,
 mounted only into the proxy; the agent's generated configuration contains the
 per-instance proxy token instead, so the agent can reach the proxy but never sees
 a provider credential.
+
+### Model metadata
+
+A plugin route or an unlisted provider declares model metadata so the
+generated OpenCode config has accurate limits, pricing, capabilities and
+variants instead of empty values:
+
+```ts
+providerRoutes: [
+  {
+    providerID: "acme",
+    baseURL: "https://api.acme.test/v1",
+    modelPaths: ["/v1/chat"],
+    auth: { type: "bearer" },
+    credential: process.env.ACME_API_KEY,
+    models: [
+      {
+        id: "acme-large",
+        name: "Acme Large",
+        aliases: ["acme-large-latest"],
+        contextWindow: 200_000,
+        maxOutputTokens: 32_000,
+        pricing: {
+          input: 3,
+          output: 15,
+          cache: { read: 0.3, write: 3.75 },
+        },
+        capabilities: {
+          tools: true,
+          input: ["text", "image"],
+          output: ["text"],
+          reasoning: { supported: true, effort: ["low", "high"] },
+        },
+        variants: [{ id: "fast", headers: { "x-mode": "fast" } }],
+      },
+    ],
+  },
+],
+```
+
+The same shape works for an explicit custom route through
+`runtime.modelMetadata[providerID]`, and a runtime entry replaces a plugin entry
+for the same model id. Metadata is required for every model used on a
+plugin-provided or unlisted provider without a `canonical` catalog source; a
+missing entry fails `createFoundry` with `MODEL_UNAVAILABLE` naming the provider
+and model. A plugin route may set `canonical` to an OpenCode catalog provider id
+(such as `googleVertex`) to inherit the bundled catalog instead of listing every
+model. Built-in registry providers keep their bundled catalog and only need
+metadata when you want to override it.
+
+- `contextWindow`, `maxOutputTokens` and optional `maxInputTokens` feed the
+  runtime's context and output limits.
+- `pricing` is USD per million tokens; `tiers` adds context-size rates. Budgets
+  and usage use the declared pricing when the provider does not report cost.
+- `capabilities` declares tool support, input/output modalities, temperature
+  and reasoning effort or budgets.
+- `variants` adds selectable variants; set `variant` on an agent's `model` or a
+  per-run model override to choose one.
+- `aliases` are extra model ids exposed for the same upstream model. They are
+  emitted with an explicit `modelID` mapping, so agents may reference either
+  name.
+- Unknown keys, incompatible limits, duplicate ids or aliases, duplicate
+  variants and non-ascending pricing tiers fail with `INVALID_DESCRIPTOR`.
+
+Metadata is trusted configuration, not a security boundary. See the
+[threat model](../security/threat-model.md#t21-model-metadata-isolated).
 
 ### Brokered tools
 
@@ -919,9 +989,10 @@ as `VerifyDescriptor.model` for every verifier run in the node. The override is
 shape-validated at run time; availability is checked when the session switches
 model, and it is not part of the startup model list check. Tier refs keep their
 fallback list; an explicit `{ providerID, modelID }` bypasses the policy like an
-agent override. In isolated mode the model must already be configured through the
-policy or an agent descriptor, because the container manifest is built at
-startup.
+agent override. An explicit model or policy entry may also set `variant`; the
+variant must be declared in the provider's model metadata for a custom provider.
+In isolated mode the model must already be configured through the policy or an
+agent descriptor, because the container manifest is built at startup.
 
 A run can validate structured output with `RunInput.output`:
 

@@ -12,8 +12,10 @@ import type { ToolDescriptor } from "../../descriptors/tool";
 import type {
   BrokeredTool,
   CredentialSource,
+  ModelMetadata,
   ProviderRoute,
 } from "../../plugins/contract";
+import { parseModelMetadataList } from "../../plugins/modelMetadata";
 import { FoundryError } from "../errors";
 import isolatedImageConfig from "../../isolated-image.json";
 
@@ -110,11 +112,19 @@ export const PROVIDER_REGISTRY: Record<string, ProviderRegistryEntry> = Object.a
   } satisfies Record<string, ProviderRegistryEntry>,
 );
 
-/** A resolved provider route used by the proxy. */
+/** A resolved provider route used by the proxy and the generated config. */
 export interface ResolvedProviderRoute {
   baseURL: string;
   auth: ProviderAuth;
   modelPaths: string[];
+  /** An OpenCode catalog provider id to inherit models and metadata from. */
+  canonical?: string;
+  /**
+   * Declared model metadata keyed by canonical model id. Present when a plugin
+   * route or runtime option supplies it; required for custom providers without
+   * a `canonical` catalog source.
+   */
+  models?: Record<string, ModelMetadata>;
 }
 
 /** The fully resolved isolated runtime configuration, with per-instance secrets and names. */
@@ -159,6 +169,52 @@ function unavailable(message: string): never {
     message,
     kind: "model_unavailable",
   });
+}
+
+function resolveRuntimeModelMetadata(
+  value: unknown,
+): Record<string, ModelMetadata[]> {
+  if (value === undefined) return Object.create(null) as Record<string, ModelMetadata[]>;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    invalid('Isolated runtime option "modelMetadata" must be a record of metadata lists');
+  }
+  const metadata: Record<string, ModelMetadata[]> = Object.create(null);
+  for (const [providerID, list] of Object.entries(value as Record<string, unknown>)) {
+    if (!/^[a-zA-Z0-9._-]+$/.test(providerID)) {
+      invalid(
+        `Isolated runtime option "modelMetadata" has an invalid provider id "${providerID}"`,
+      );
+    }
+    metadata[providerID] = parseModelMetadataList(
+      list,
+      `Isolated runtime option "modelMetadata.${providerID}"`,
+    );
+  }
+  return metadata;
+}
+
+function mergeModelMetadata(
+  providerID: string,
+  pluginModels: readonly ModelMetadata[] | undefined,
+  runtimeModels: readonly ModelMetadata[] | undefined,
+): Map<string, ModelMetadata> {
+  const merged = new Map<string, ModelMetadata>();
+  for (const model of pluginModels ?? []) merged.set(model.id, model);
+  for (const model of runtimeModels ?? []) merged.set(model.id, model);
+
+  const names = new Map<string, string>();
+  for (const model of merged.values()) {
+    for (const name of [model.id, ...(model.aliases ?? [])]) {
+      const existing = names.get(name);
+      if (existing !== undefined && existing !== model.id) {
+        invalid(
+          `Provider "${providerID}" model metadata name "${name}" collides between "${existing}" and "${model.id}"`,
+        );
+      }
+      names.set(name, model.id);
+    }
+  }
+  return merged;
 }
 
 function isOAuthShaped(value: string): boolean {
@@ -553,12 +609,20 @@ export function resolveIsolatedConfig(
   }
 
   const pluginRoutesByID: Record<string, ProviderRoute> = Object.create(null);
+  const pluginModelsByID: Record<string, ModelMetadata[]> = Object.create(null);
   for (const route of pluginRoutes) {
     if (pluginRoutesByID[route.providerID] !== undefined) {
       invalid(`Duplicate plugin provider route "${route.providerID}"`);
     }
     pluginRoutesByID[route.providerID] = route;
+    if (route.models !== undefined) {
+      pluginModelsByID[route.providerID] = parseModelMetadataList(
+        route.models,
+        `Plugin provider route "${route.providerID}" models`,
+      );
+    }
   }
+  const runtimeModelsByID = resolveRuntimeModelMetadata(options.modelMetadata);
 
   const credentials: Record<string, string | CredentialSource> = Object.create(null);
   const routes: Record<string, ResolvedProviderRoute> = Object.create(null);
@@ -570,6 +634,33 @@ export function resolveIsolatedConfig(
       : undefined;
     const pluginRoute = pluginRoutesByID[providerID];
     const override = overrideURL(overrides, providerID);
+    const modelMetadata = mergeModelMetadata(
+      providerID,
+      pluginModelsByID[providerID],
+      runtimeModelsByID[providerID],
+    );
+    const modelConfig =
+      modelMetadata.size === 0
+        ? {}
+        : { models: Object.fromEntries(modelMetadata) as Record<string, ModelMetadata> };
+
+    if (
+      (pluginRoute !== undefined || registry === undefined) &&
+      pluginRoute?.canonical === undefined
+    ) {
+      const declared = new Set<string>();
+      for (const model of modelMetadata.values()) {
+        declared.add(model.id);
+        for (const alias of model.aliases ?? []) declared.add(alias);
+      }
+      for (const modelID of models[providerID] ?? []) {
+        if (!declared.has(modelID)) {
+          unavailable(
+            `Provider "${providerID}" model "${modelID}" has no metadata; declare it on the provider route or runtime.modelMetadata`,
+          );
+        }
+      }
+    }
 
     if (pluginRoute !== undefined) {
       const baseURL =
@@ -589,6 +680,10 @@ export function resolveIsolatedConfig(
         baseURL,
         auth: pluginRoute.auth,
         modelPaths: [...pluginRoute.modelPaths],
+        ...(pluginRoute.canonical === undefined
+          ? {}
+          : { canonical: pluginRoute.canonical }),
+        ...modelConfig,
       };
       continue;
     }
@@ -601,6 +696,7 @@ export function resolveIsolatedConfig(
         baseURL,
         auth: registry.auth,
         modelPaths: [...registry.modelPaths],
+        ...modelConfig,
       };
       continue;
     }
@@ -613,6 +709,7 @@ export function resolveIsolatedConfig(
         baseURL: assertBaseURL(providerID, override),
         auth: { type: "none" },
         modelPaths: ["*"],
+        ...modelConfig,
       };
       if (Object.hasOwn(explicitCredentials, providerID)) {
         credentials[providerID] = assertCredentialSource(
@@ -634,6 +731,7 @@ export function resolveIsolatedConfig(
       baseURL: assertBaseURL(providerID, override),
       auth: { type: "bearer" },
       modelPaths: ["*"],
+      ...modelConfig,
     };
   }
 

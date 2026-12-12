@@ -594,6 +594,18 @@ DinD without a shared volume, remote daemons without a shared path and Docker
 Desktop/Podman VMs are documented as unsupported; the manual topology probe
 reproduces the boundary.
 
+### T21. Model metadata (isolated)
+
+Model metadata is trusted host configuration. It supplies context and output
+limits, pricing, capabilities and variants for plugin-provided and unlisted
+providers through a provider route or `runtime.modelMetadata`. It is not a
+security boundary: a wrong or malicious entry can mis-size context, understate
+cost for budgets and telemetry, or advertise a variant the upstream rejects,
+and it cannot make a provider enforce any limit. Missing metadata for a custom
+provider fails closed as `MODEL_UNAVAILABLE`; it is never replaced by empty
+limits or pricing. Metadata never contains credentials and does not widen the
+proxy's model-path allowlist.
+
 ## 5. What Foundry does not protect against
 
 - Embedded and client modes provide no filesystem, process, network or

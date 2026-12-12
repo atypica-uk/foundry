@@ -163,6 +163,232 @@ describe("generateOpenCodeConfig", () => {
     ]);
   });
 
+  it("emits declared limits, pricing, capabilities, variants and aliases", () => {
+    const customPolicy = {
+      tiers: {
+        fast: { providerID: "acme", modelID: "acme-large" },
+        balanced: { providerID: "acme", modelID: "acme-large-latest" },
+        powerful: { providerID: "acme", modelID: "acme-large" },
+      },
+      defaultTier: "balanced" as const,
+    };
+    const withMetadata: ResolvedIsolatedConfig = {
+      ...resolved,
+      routes: {
+        acme: {
+          baseURL: "https://acme.test/v1",
+          auth: { type: "bearer" },
+          modelPaths: ["/v1/chat"],
+          models: {
+            "acme-large": {
+              id: "acme-large",
+              name: "Acme Large",
+              family: "acme",
+              type: "language",
+              released: "2026-01-15",
+              aliases: ["acme-large-latest"],
+              contextWindow: 200_000,
+              maxOutputTokens: 32_000,
+              maxInputTokens: 180_000,
+              pricing: {
+                input: 3,
+                output: 15,
+                cache: { read: 0.3, write: 3.75 },
+                tiers: [{ contextWindow: 100_000, input: 2, output: 10 }],
+              },
+              capabilities: {
+                tools: true,
+                input: ["text", "image"],
+                output: ["text"],
+                temperature: true,
+                reasoning: {
+                  supported: true,
+                  toggle: true,
+                  effort: ["low", "high"],
+                  budget: { min: 1_024, max: 32_000 },
+                },
+              },
+              variants: [
+                { id: "fast", settings: { encoding: "zstd" } },
+                {
+                  id: "flex",
+                  headers: { "x-mode": "flex" },
+                  body: { service_tier: "flex" },
+                },
+              ],
+            },
+          },
+        },
+      },
+      credentials: { acme: "acme-key" },
+    };
+
+    const config = JSON.parse(
+      generateOpenCodeConfig(withMetadata, buildManifest(customPolicy, agents)),
+    ) as Record<string, any>;
+    const models = config.providers.acme.models;
+
+    expect(models["acme-large"]).toEqual({
+      name: "Acme Large",
+      family: "acme",
+      type: "language",
+      releaseDate: "2026-01-15",
+      limit: { context: 200_000, output: 32_000, input: 180_000 },
+      capabilities: {
+        tools: true,
+        input: ["text", "image"],
+        output: ["text"],
+        temperature: true,
+        reasoning: {
+          supported: true,
+          toggle: true,
+          effort: ["low", "high"],
+          budget: { min: 1_024, max: 32_000 },
+        },
+      },
+      cost: [
+        {
+          input: 3,
+          output: 15,
+          cache: { read: 0.3, write: 3.75 },
+        },
+        {
+          tier: { type: "context", size: 100_000 },
+          input: 2,
+          output: 10,
+          cache: { read: 0.3, write: 3.75 },
+        },
+      ],
+      variants: [
+        { id: "fast", settings: { encoding: "zstd" } },
+        {
+          id: "flex",
+          headers: { "x-mode": "flex" },
+          body: { service_tier: "flex" },
+        },
+      ],
+    });
+    expect(models["acme-large-latest"]).toEqual({
+      modelID: "acme-large",
+      name: "Acme Large",
+      family: "acme",
+      type: "language",
+      releaseDate: "2026-01-15",
+      limit: { context: 200_000, output: 32_000, input: 180_000 },
+      capabilities: {
+        tools: true,
+        input: ["text", "image"],
+        output: ["text"],
+        temperature: true,
+        reasoning: {
+          supported: true,
+          toggle: true,
+          effort: ["low", "high"],
+          budget: { min: 1_024, max: 32_000 },
+        },
+      },
+      cost: [
+        {
+          input: 3,
+          output: 15,
+          cache: { read: 0.3, write: 3.75 },
+        },
+        {
+          tier: { type: "context", size: 100_000 },
+          input: 2,
+          output: 10,
+          cache: { read: 0.3, write: 3.75 },
+        },
+      ],
+      variants: [
+        { id: "fast", settings: { encoding: "zstd" } },
+        {
+          id: "flex",
+          headers: { "x-mode": "flex" },
+          body: { service_tier: "flex" },
+        },
+      ],
+    });
+  });
+
+  it("emits a canonical catalog provider id when the route sets one", () => {
+    const config = JSON.parse(
+      generateOpenCodeConfig(
+        {
+          ...resolved,
+          routes: {
+            vertex: {
+              baseURL: "https://vertex.test/v1",
+              auth: { type: "bearer" },
+              modelPaths: ["/v1/models/*"],
+              canonical: "googleVertex",
+            },
+          },
+        },
+        buildManifest(
+          {
+            tiers: {
+              fast: { providerID: "vertex", modelID: "gemini-2.5-flash" },
+              balanced: { providerID: "vertex", modelID: "gemini-2.5-flash" },
+              powerful: { providerID: "vertex", modelID: "gemini-2.5-flash" },
+            },
+            defaultTier: "balanced",
+          },
+          agents,
+        ),
+      ),
+    ) as Record<string, any>;
+
+    expect(config.providers.vertex.canonical).toBe("googleVertex");
+    expect(config.providers.vertex.models).toEqual({ "gemini-2.5-flash": {} });
+  });
+
+  it("emits an agent model variant when the descriptor selects one", () => {
+    const variantPolicy = {
+      tiers: {
+        fast: { providerID: "acme", modelID: "acme-large" },
+        balanced: { providerID: "acme", modelID: "acme-large", variant: "fast" },
+        powerful: { providerID: "acme", modelID: "acme-large" },
+      },
+      defaultTier: "balanced" as const,
+    };
+    const variantAgent = defineAgent({
+      id: "fast-agent",
+      description: "runs fast",
+      system: "You run fast.",
+      model: { providerID: "acme", modelID: "acme-large", variant: "fast" },
+    });
+    const config = JSON.parse(
+      generateOpenCodeConfig(
+        {
+          ...resolved,
+          routes: {
+            acme: {
+              baseURL: "https://acme.test/v1",
+              auth: { type: "bearer" },
+              modelPaths: ["/v1/chat"],
+              models: {
+                "acme-large": {
+                  id: "acme-large",
+                  contextWindow: 8_000,
+                  maxOutputTokens: 1_000,
+                  variants: [{ id: "fast" }],
+                },
+              },
+            },
+          },
+        },
+        buildManifest(variantPolicy, [variantAgent]),
+      ),
+    ) as Record<string, any>;
+
+    expect(config.agents["fast-agent"].model).toEqual({
+      providerID: "acme",
+      model: "acme-large",
+      variant: "fast",
+    });
+  });
+
   it("never contains the real provider keys or the server password", () => {
     const text = generateOpenCodeConfig(resolved, buildManifest(policy, agents));
 

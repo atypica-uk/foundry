@@ -2,7 +2,7 @@ import type { ToolResult } from "../descriptors/tool";
 import type { WorkflowEvent } from "../orchestration/events";
 import type { FoundryError } from "../runtime/errors";
 import type { FoundryEvent } from "../runtime/events";
-import type { JSONSchema } from "../types";
+import type { Json, JSONSchema } from "../types";
 
 /** The plugin contract version accepted by this release. */
 export const PLUGIN_API_VERSION = 1 as const;
@@ -24,6 +24,102 @@ export type CredentialSource =
       }>;
     };
 
+/** Token pricing in US dollars per million tokens. */
+export interface ModelPricing {
+  /** Input-token price per million tokens. */
+  input: number;
+  /** Output-token price per million tokens. */
+  output: number;
+  /** Optional cache read/write prices per million tokens. */
+  cache?: {
+    read?: number;
+    write?: number;
+  };
+  /**
+   * Optional context-size tiers. Each tier applies at or above its
+   * `contextWindow` and overrides the base rates.
+   */
+  tiers?: Array<{
+    contextWindow: number;
+    input: number;
+    output: number;
+    cache?: {
+      read?: number;
+      write?: number;
+    };
+  }>;
+}
+
+/** What one model accepts and supports. */
+export interface ModelCapabilities {
+  /** Whether the model supports tool calls. */
+  tools?: boolean;
+  /** Accepted input modalities, such as `text`, `image`, `audio`, `video` or `pdf`. */
+  input?: string[];
+  /** Produced output modalities, such as `text` or `image`. */
+  output?: string[];
+  /** Whether the model accepts a temperature setting. */
+  temperature?: boolean;
+  /** Reasoning, effort and thinking-budget support. */
+  reasoning?:
+    | { supported: false }
+    | {
+        supported: true;
+        /** Whether reasoning can be toggled on and off. */
+        toggle?: boolean;
+        /** Named effort levels, such as `low`, `medium` or `high`. */
+        effort?: string[];
+        /** A token budget range for reasoning. */
+        budget?: { min?: number; max?: number };
+      };
+}
+
+/** One selectable model variant, such as a fast or flex mode. */
+export interface ModelVariant {
+  /** The variant id used in a model selection. */
+  id: string;
+  /** Extra or replacement request headers. */
+  headers?: Record<string, string>;
+  /** Extra or replacement request body fields. */
+  body?: Record<string, Json>;
+  /** Provider or request settings applied to the variant. */
+  settings?: Record<string, Json>;
+}
+
+/**
+ * Metadata for one model supplied by a provider plugin or an unlisted provider.
+ *
+ * Metadata is trusted configuration, not a security boundary. It fills the
+ * context, output, pricing, capability and variant fields that the agent
+ * runtime cannot infer for a custom provider.
+ */
+export interface ModelMetadata {
+  /** The upstream model id. */
+  id: string;
+  /** A human-readable display name. */
+  name?: string;
+  /** A model family label. */
+  family?: string;
+  /** The model type, such as `language`. */
+  type?: string;
+  /** The release date in `YYYY-MM-DD` form. */
+  released?: string;
+  /** Additional model ids exposed for the same upstream model. */
+  aliases?: string[];
+  /** The context window in tokens. */
+  contextWindow: number;
+  /** The maximum output tokens. */
+  maxOutputTokens: number;
+  /** The maximum input tokens when smaller than the context window. */
+  maxInputTokens?: number;
+  /** Token pricing; used for budgets and telemetry when the provider omits cost. */
+  pricing?: ModelPricing;
+  /** Input/output modalities and feature support. */
+  capabilities?: ModelCapabilities;
+  /** Named variants offered by the model. */
+  variants?: ModelVariant[];
+}
+
 /** One provider route contributed by a plugin. */
 export interface ProviderRoute {
   /** The providerID used by the model policy and agent descriptors. */
@@ -36,6 +132,19 @@ export interface ProviderRoute {
   auth: ProviderAuth;
   /** Required when auth is not `none`; a static key or a refreshing source. */
   credential?: CredentialSource;
+  /**
+   * An OpenCode catalog provider id to inherit models and metadata from, such
+   * as `googleVertex`. When set, `models` is optional and the catalog supplies
+   * defaults; explicit entries still override individual models.
+   */
+  canonical?: string;
+  /**
+   * Model metadata for the provider. Required for every model used on a
+   * plugin-provided route without a `canonical` catalog source; missing
+   * metadata fails as `MODEL_UNAVAILABLE` instead of silently using empty
+   * limits or pricing.
+   */
+  models?: ModelMetadata[];
 }
 
 /** Context passed to a brokered tool handler running on the host. */

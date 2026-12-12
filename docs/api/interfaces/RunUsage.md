@@ -58,6 +58,10 @@ Token/cost usage for a run.
 
 > **providerID**: `string`
 
+#### variant?
+
+> `optional` **variant?**: `string`
+
 ***
 
 ### outputTokens

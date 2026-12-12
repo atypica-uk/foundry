@@ -70,6 +70,48 @@ An unsupported kind fails at `createFoundry`/config load with
 or container starts. A package that spans modes should export separate factories
 or an option that omits the unsupported sections.
 
+## Provider routes and model metadata
+
+A `ProviderRoute` points the isolated proxy at an upstream and carries its auth
+and credential. It may also declare `models` so the generated OpenCode config
+has real limits, pricing, capabilities and variants for a custom or
+plugin-provided provider:
+
+```ts
+providerRoutes: [
+  {
+    providerID: "acme",
+    baseURL: "https://api.acme.test/v1",
+    modelPaths: ["/v1/chat"],
+    auth: { type: "bearer" },
+    credential: { async getToken() { return { token: await mint() }; } },
+    models: [
+      {
+        id: "acme-large",
+        aliases: ["acme-large-latest"],
+        contextWindow: 200_000,
+        maxOutputTokens: 32_000,
+        pricing: { input: 3, output: 15 },
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        variants: [{ id: "fast", headers: { "x-mode": "fast" } }],
+      },
+    ],
+  },
+],
+```
+
+Every model used on a plugin-provided route needs an entry unless the route sets
+`canonical` to an OpenCode catalog provider id (such as `googleVertex`) to
+inherit the bundled catalog; a missing entry fails `createFoundry` with
+`MODEL_UNAVAILABLE` instead of silently using empty limits or pricing.
+`runtime.modelMetadata[providerID]` declares the same shape for an explicit
+unlisted provider and overrides plugin metadata by model id. Built-in providers
+keep the bundled OpenCode catalog unless you override an entry.
+First-party provider plugins should ship their metadata with the route. See
+[the runtime guide](runtime.md#model-metadata) for the field semantics and the
+[threat model](../security/threat-model.md#t21-model-metadata-isolated) for the
+trust boundary.
+
 ## Event sinks
 
 A sink is a synchronous, observer-only subscriber:

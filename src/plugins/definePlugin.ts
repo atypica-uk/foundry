@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { FoundryError, fromZodError } from "../runtime/errors";
 import { BUILTIN_TOOL_NAMES } from "./builtins";
+import { modelMetadataListSchema } from "./modelMetadata";
 import {
   PLUGIN_API_VERSION,
   type CredentialSource,
@@ -98,6 +99,11 @@ const providerRouteSchema = z
       .min(1, "modelPaths must be non-empty"),
     auth: providerAuthSchema,
     credential: credentialSourceSchema.optional(),
+    canonical: z
+      .string()
+      .regex(PROVIDER_ID_PATTERN, "canonical must match ^[a-zA-Z0-9._-]+$")
+      .optional(),
+    models: modelMetadataListSchema.optional(),
   })
   .superRefine((route, ctx) => {
     let url: URL | undefined;
@@ -223,9 +229,9 @@ function zodFailure(error: z.ZodError): never {
  * a malformed id, unknown keys, a plugin with no section, an empty section,
  * duplicate sink/provider-route/brokered-tool ids, a brokered name that shadows
  * a built-in, a malformed sink, an OAuth-shaped static credential, or a
- * malformed provider-route or brokered-tool entry. Cross-plugin duplicates,
- * custom-tool shadowing and runtime mode support are resolved by
- * `resolvePlugins`.
+ * malformed provider-route, model-metadata or brokered-tool entry.
+ * Cross-plugin duplicates, custom-tool shadowing and runtime mode support are
+ * resolved by `resolvePlugins`.
  */
 export function definePlugin(plugin: FoundryPlugin): FoundryPlugin {
   const result = pluginSchema.safeParse(plugin);

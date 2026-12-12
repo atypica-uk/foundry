@@ -46,6 +46,17 @@ Extra labels applied to the agent/proxy containers and network; keys must not st
 
 ***
 
+### modelMetadata?
+
+> `optional` **modelMetadata?**: `Record`\<`string`, [`ModelMetadata`](ModelMetadata.md)[]\>
+
+Model metadata for plugin-provided routes and explicit unlisted providers,
+keyed by providerID. Entries override plugin route metadata for the same
+model id. Every model used on a provider without a built-in registry entry
+must have metadata.
+
+***
+
 ### proxy?
 
 > `optional` **proxy?**: `object`
