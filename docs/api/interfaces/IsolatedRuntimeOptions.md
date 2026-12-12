@@ -50,6 +50,15 @@ Extra labels applied to the agent/proxy containers and network; keys must not st
 
 ***
 
+### pull?
+
+> `optional` **pull?**: `boolean`
+
+Pull the packaged default image by digest when it is absent. Custom
+`image` values are never pulled. Defaults to true.
+
+***
+
 ### workspace?
 
 > `optional` **workspace?**: `string` \| [`IsolatedWorkspaceOptions`](IsolatedWorkspaceOptions.md)

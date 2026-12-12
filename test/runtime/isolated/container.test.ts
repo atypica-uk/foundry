@@ -71,6 +71,8 @@ function makeResolved(overrides: Partial<ResolvedIsolatedConfig> = {}): Resolved
   return {
     instanceID: "abc123",
     image: "foundry/isolated:dev",
+    pull: true,
+    defaultImage: false,
     command: "docker",
     workspace: makeWorkspace(),
     workspaceReadOnly: false,
@@ -676,9 +678,66 @@ describe("startContainerSet", () => {
       message: expect.stringContaining("mise run isolated-image"),
     });
 
+    expect(runner.count((args) => args[0] === "pull")).toBe(0);
     expect(runner.count((args) => args[0] === "run")).toBe(0);
     expect(runner.count((args) => args[0] === "rm")).toBe(2);
     expect(runner.count((args) => args[0] === "network")).toBe(0);
+  });
+
+  it("pulls the packaged default image when it is missing", async () => {
+    const runner = new RecordingRunner((args) => {
+      if (args[0] === "image" && args[1] === "inspect") return ok({ code: 1 });
+      if (args[0] === "pull") return ok({ stdout: "pulled\n" });
+      return undefined;
+    });
+    const resolved = makeResolved({
+      image: "ghcr.io/atypica-uk/foundry-isolated@sha256:abc",
+      defaultImage: true,
+    });
+
+    const container = await startContainerSet(
+      resolved,
+      makeManifest(),
+      "{}",
+      options(runner.run),
+    );
+
+    expect(runner.count((args) => args[0] === "pull")).toBe(1);
+    await container.close();
+  });
+
+  it("does not pull the default image when pull is disabled", async () => {
+    const runner = new RecordingRunner((args) =>
+      args[0] === "image" && args[1] === "inspect" ? ok({ code: 1 }) : undefined,
+    );
+    const resolved = makeResolved({ defaultImage: true, pull: false });
+
+    await expect(
+      startContainerSet(resolved, makeManifest(), "{}", options(runner.run)),
+    ).rejects.toMatchObject({
+      code: "RUNTIME_BOOT_FAILED",
+      message: expect.stringContaining("pull is disabled"),
+    });
+
+    expect(runner.count((args) => args[0] === "pull")).toBe(0);
+  });
+
+  it("fails boot when pulling the default image fails", async () => {
+    const runner = new RecordingRunner((args) => {
+      if (args[0] === "image" && args[1] === "inspect") return ok({ code: 1 });
+      if (args[0] === "pull") return ok({ code: 1, stderr: "denied" });
+      return undefined;
+    });
+    const resolved = makeResolved({ defaultImage: true });
+
+    await expect(
+      startContainerSet(resolved, makeManifest(), "{}", options(runner.run)),
+    ).rejects.toMatchObject({
+      code: "RUNTIME_BOOT_FAILED",
+      message: expect.stringContaining("Failed to pull"),
+    });
+
+    expect(runner.count((args) => args[0] === "pull")).toBe(1);
   });
 
   it("tears down partial startup when the proxy fails to start", async () => {

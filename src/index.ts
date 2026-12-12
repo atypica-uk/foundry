@@ -59,6 +59,10 @@ export {
 
 export { createFoundry, type Foundry } from "./runtime/foundry";
 export {
+  DEFAULT_ISOLATED_IMAGE,
+  LOCAL_ISOLATED_IMAGE,
+} from "./runtime/isolated/config";
+export {
   CLEANUP_COMMAND_TIMEOUT_MS,
   removeIsolatedResources,
   type RemoveIsolatedResourcesOptions,

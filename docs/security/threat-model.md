@@ -163,8 +163,9 @@ session operations, and receives events.
   This is an operational guardrail, not a security boundary: an in-flight
   provider step can overshoot, the provider controls reported usage, an ignored
   interrupt keeps spending, and there is no per-run container teardown.
-- Startup inspects the local image (it never pulls), starts the proxy and agent,
-  and polls until the guard is active, every configured agent and model is
+- Startup pulls the packaged digest-pinned image when it is absent (unless
+  `runtime.pull` is false) and never pulls a custom image, starts the proxy and
+  agent, and polls until the guard is active, every configured agent and model is
   listed, and the control socket passes an authenticated health probe. Failure
   is `RUNTIME_BOOT_FAILED` before `run.started`.
 - `close()` removes the containers, network and IPC directory. A hard kill can
@@ -382,7 +383,10 @@ unrelated secrets out of the workspace.
 
 Docker/Podman and its daemon are privileged. A compromised daemon, a malicious
 `containerCommand`, or a caller-supplied image can defeat the container
-boundary. A `SIGKILL` can leave labelled containers, networks or IPC directories
+boundary. The packaged default image is pulled by digest from GHCR; a digest
+cannot move under its tag, but the registry and the image build are trusted. A
+caller-supplied image is trusted exactly as supplied and is never pulled. A
+`SIGKILL` can leave labelled containers, networks or IPC directories
 behind; the next isolated startup reaps resources whose owner PID is dead, and
 `foundry-ipc-*` directories older than 24 hours when no owner file is present.
 
@@ -649,7 +653,8 @@ Isolated mode:
 10. Use it for untrusted repositories, but keep secrets out of the workspace:
     `.env`, `.git/config`, hooks and any committed credentials are visible and
     writable.
-11. Build the image with `mise run isolated-image`; treat a custom `image` or
+11. Use the packaged digest-pinned image, or build locally with `mise run
+    isolated-image` for development; treat a custom `image` or
     `containerCommand` as trusted code.
 12. Put provider keys in `proxy.credentials` or the provider environment
     variable. Do not rely on OpenCode logins, OAuth or external credentials.
@@ -762,8 +767,13 @@ Isolated mode:
   per finding; additive budgets are divided by verifier concurrency, though a
   single provider step can overshoot. A verify branch in a parallel group uses
   its branch budget.
-- **Daemon and image trust.** Docker/Podman and a caller-supplied image are
-  trusted.
+- **Daemon and image trust.** Docker/Podman, the registry, the image build and a
+  caller-supplied image are trusted. The packaged image is pinned by digest; a
+  custom image is never pulled.
+- **Registry and image supply chain.** The packaged image is pinned by digest,
+  but GHCR, the release workflow and the Dockerfile are trusted inputs. A
+  compromised registry account or build can publish a malicious digest that a
+  later package pins.
 - **Orphaned resources.** After `SIGKILL`, labelled containers, the network and
   the IPC directory (mode `0700`) can remain until the next isolated startup
   reaps dead-owner resources, or a manual cleanup. Best-effort reaping is not a

@@ -29,6 +29,8 @@ const agents = [
 const resolved: ResolvedIsolatedConfig = {
   instanceID: "abc",
   image: "foundry/isolated:dev",
+  pull: true,
+  defaultImage: false,
   command: "docker",
   workspace: "/tmp/foundry-project",
   workspaceReadOnly: false,

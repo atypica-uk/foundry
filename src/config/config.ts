@@ -16,6 +16,11 @@ export interface IsolatedWorkspaceOptions {
 export interface IsolatedRuntimeOptions {
   mode: "isolated";
   image?: string;
+  /**
+   * Pull the packaged default image by digest when it is absent. Custom
+   * `image` values are never pulled. Defaults to true.
+   */
+  pull?: boolean;
   containerCommand?: string;
   /** The workspace path, or an object enabling a read-only mount. */
   workspace?: string | IsolatedWorkspaceOptions;
