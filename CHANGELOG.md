@@ -2,6 +2,13 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.6](https://github.com/atypica-uk/foundry/compare/v0.2.5...v0.2.6) (2026-12-12)
+
+
+### Bug Fixes
+
+* keep host capture on the local isolated image ([#169](https://github.com/atypica-uk/foundry/issues/169)) ([496b6df](https://github.com/atypica-uk/foundry/commit/496b6dfd43a6a9563392b1680087560751632668))
+
 ## [0.2.5](https://github.com/atypica-uk/foundry/compare/v0.2.4...v0.2.5) (2026-12-12)
 
 
