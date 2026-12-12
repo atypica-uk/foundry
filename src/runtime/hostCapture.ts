@@ -7,7 +7,7 @@ import {
   type ContainerRunResult,
   type ContainerRunner,
 } from "./isolated/container";
-import { DEFAULT_CONTAINER_COMMAND, DEFAULT_ISOLATED_IMAGE } from "./isolated/config";
+import { DEFAULT_CONTAINER_COMMAND, LOCAL_ISOLATED_IMAGE } from "./isolated/config";
 import { isRepoState, type RepoCapture, type RepoState } from "./repoState";
 
 /** The default total capture timeout for the host-side sandbox. */
@@ -83,7 +83,7 @@ export function resolveHostCaptureConfig(
   options: HostCaptureOptions = {},
 ): ResolvedHostCaptureConfig {
   const command = options.containerCommand ?? DEFAULT_CONTAINER_COMMAND;
-  const image = options.image ?? DEFAULT_ISOLATED_IMAGE;
+  const image = options.image ?? LOCAL_ISOLATED_IMAGE;
   const timeoutMs = options.timeoutMs ?? DEFAULT_HOST_CAPTURE_TIMEOUT_MS;
   if (typeof command !== "string" || command.trim() === "") {
     invalid("Host capture containerCommand must be a non-empty string");
