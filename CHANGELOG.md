@@ -2,6 +2,13 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.7](https://github.com/atypica-uk/foundry/compare/v0.2.6...v0.2.7) (2026-12-12)
+
+
+### Features
+
+* allow a shared-volume IPC root ([#189](https://github.com/atypica-uk/foundry/issues/189)) ([fd8fb6a](https://github.com/atypica-uk/foundry/commit/fd8fb6a3fca55e4e603a7720e83e73145c3eaa0a))
+
 ## [0.2.6](https://github.com/atypica-uk/foundry/compare/v0.2.5...v0.2.6) (2026-12-12)
 
 
