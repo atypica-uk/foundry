@@ -94,10 +94,12 @@ Nothing specced — pick the next item from `Later`.
   modalities, capabilities, variants and aliases; the generated isolated config
   passes them to OpenCode, budgets/telemetry use declared pricing when the
   provider omits cost, and missing metadata for a custom provider fails
-  `MODEL_UNAVAILABLE`. Routes may set `canonical` to inherit a bundled catalog.
-  Shipped in 0.2.9
+  `MODEL_UNAVAILABLE`. Routes may set `canonical` to inherit a bundled catalog;
+  the Vertex plugin 0.1.1 uses `googleVertex` and requires core ^0.2.9. Shipped
+  in 0.2.9
   ([spec](superpowers/specs/2026-12-12-model-metadata.md);
-  [#186](https://github.com/atypica-uk/foundry/issues/186)).
+  [#186](https://github.com/atypica-uk/foundry/issues/186);
+  [foundry-plugins#15](https://github.com/atypica-uk/foundry-plugins/pull/15)).
 - R5: Isolated image registry. `@atypica/foundry@0.2.6` pins
   `ghcr.io/atypica-uk/foundry-isolated@sha256:398b2bb2069c0706096fcfec72cd3270bc3d9d833537012392265035a3393125`.
   The release workflow builds multi-arch `linux/amd64`/`linux/arm64` images with

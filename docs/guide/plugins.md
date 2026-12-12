@@ -324,9 +324,12 @@ workload identity or the metadata server. `keyFilename` selects a service-accoun
 key, `scopes` defaults to cloud-platform, and `getToken` overrides the source.
 
 The route uses the regional or global endpoint, bearer auth, and model paths
-scoped to the configured project and location. The token is minted on the host,
-refreshed before expiry, and never enters the agent container, generated config
-or event stream; a failed or expired token is `MODEL_UNAVAILABLE`. Use a
+scoped to the configured project and location. It sets `canonical:
+"googleVertex"` so the generated config inherits OpenCode's bundled Vertex model
+metadata; pass `models` to override individual entries or `canonical: false`
+with explicit metadata. The token is minted on the host, refreshed before
+expiry, and never enters the agent container, generated config or event stream;
+a failed or expired token is `MODEL_UNAVAILABLE`. Use a
 dedicated service account with `roles/aiplatform.user` or narrower, because the
 cloud-platform scope is broad and IAM is the effective restriction. Provider
 routes are isolated-only
