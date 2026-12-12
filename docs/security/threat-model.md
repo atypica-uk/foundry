@@ -399,6 +399,12 @@ workspace, generated config, curated config, server-password and control-token
 files, but never the proxy env-file. If the host is killed before reaping, clean
 up by the `foundry.instance` label and delete the IPC directory manually.
 
+**Git history tools.** `git_log`, `git_show`, `git_diff` and `git_blame` run
+inside the agent container against the read-only workspace. They are bounded,
+read-only, have no shell or egress, and the host never runs Git on the worktree.
+They reduce accidental writes; they are not a boundary against a compromised
+container.
+
 ### T14. Per-turn capability state tampering (isolated)
 
 The capability state file and control token are inside the agent's trust

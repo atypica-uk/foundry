@@ -113,7 +113,10 @@ describe("generateOpenCodeConfig", () => {
     expect(config.agents.reviewer.tools).toBeUndefined();
     expect(config.tools).toBeUndefined();
     expect(config.mcp).toEqual({});
-    expect(config.plugins).toEqual(["/opt/foundry/plugins/guard"]);
+    expect(config.plugins).toEqual([
+      "/opt/foundry/plugins/guard",
+      "/opt/foundry/plugins/git-tools",
+    ]);
     expect(config.models).toBeUndefined();
   });
 
@@ -210,7 +213,10 @@ describe("generateOpenCodeConfig", () => {
     const plain = JSON.parse(
       generateOpenCodeConfig(resolved, buildManifest(policy, [worker])),
     ) as Record<string, any>;
-    expect(plain.plugins).toEqual(["/opt/foundry/plugins/guard"]);
+    expect(plain.plugins).toEqual([
+      "/opt/foundry/plugins/guard",
+      "/opt/foundry/plugins/git-tools",
+    ]);
 
     const brokered = JSON.parse(
       generateOpenCodeConfig(
@@ -227,6 +233,7 @@ describe("generateOpenCodeConfig", () => {
     ) as Record<string, any>;
     expect(brokered.plugins).toEqual([
       "/opt/foundry/plugins/guard",
+      "/opt/foundry/plugins/git-tools",
       "/opt/foundry/plugins/broker",
     ]);
   });

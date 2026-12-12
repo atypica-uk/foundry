@@ -24,7 +24,7 @@ run = "pnpm exec tsc --noEmit"
 run = "test -d isolated/node_modules || npm --prefix isolated ci --no-audit --no-fund; pnpm exec tsc -p isolated/tsconfig.json --noEmit"
 
 [tasks.build-isolated]
-run = "test -d isolated/node_modules || npm --prefix isolated ci --no-audit --no-fund; rm -rf isolated/dist && pnpm exec tsc -p isolated/tsconfig.json && mkdir -p isolated/dist/plugins/guard && cp isolated/src/guard/package.json isolated/dist/guard/package.json && cp isolated/src/plugins/guard/package.json isolated/dist/plugins/guard/package.json && cp isolated/src/plugins/guard/index.js isolated/dist/plugins/guard/index.js"
+run = "test -d isolated/node_modules || npm --prefix isolated ci --no-audit --no-fund; rm -rf isolated/dist && pnpm exec tsc -p isolated/tsconfig.json && mkdir -p isolated/dist/plugins/guard && cp isolated/src/guard/package.json isolated/dist/guard/package.json && cp isolated/src/plugins/guard/package.json isolated/dist/plugins/guard/package.json && cp isolated/src/plugins/guard/index.js isolated/dist/plugins/guard/index.js && mkdir -p isolated/dist/plugins/git-tools && cp isolated/src/plugins/git-tools/package.json isolated/dist/plugins/git-tools/package.json && cp isolated/src/plugins/git-tools/index.js isolated/dist/plugins/git-tools/index.js"
 
 [tasks.build]
 run = "pnpm exec tsup"

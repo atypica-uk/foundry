@@ -202,6 +202,15 @@ const foundry = await createFoundry({
   scripts against dependencies already present in the workspace, or a custom
   image for a repository that needs mise or a network install.
 
+### Git history tools
+
+Isolated agents may declare four read-only Git tools in `tools`: `git_log`,
+`git_show`, `git_diff` and `git_blame`. They run `git` inside the agent
+container against the mounted workspace; the host never runs Git on the
+worktree. Output and time are bounded, there is no shell, and the tools never
+write the index, worktree or history. Use them instead of granting `shell` for
+history inspection. They are denied unless an agent declares them.
+
 ### Credentials and provider routes
 
 Provider credentials are **static API keys or a host-side `CredentialSource`**,
@@ -355,7 +364,8 @@ The agent container is the boundary; the transports do not add egress:
 The guard plugin is defense-in-depth inside the container, not a second sandbox:
 
 - **Per-agent tool allowlist.** The read-only manifest grants only the tools the
-  agent requested from `read`, `write`, `edit`, `glob`, `grep` and `shell`.
+  agent requested from `read`, `write`, `edit`, `glob`, `grep`, `shell`,
+  `git_log`, `git_show`, `git_diff` and `git_blame`.
   There is no default tool set: an omitted or empty `tools` list grants nothing.
   Unknown and denied tools are never granted; a wildcard allowlist is rejected
   at creation.
@@ -406,7 +416,8 @@ declared, and everything else is denied.
   model's tool list; the guard denies their execution.
 
 This changed the default. Previously an agent that omitted `tools` got the full
-safe set (`read`, `write`, `edit`, `glob`, `grep`, `shell`), and an omitted or
+safe set (`read`, `write`, `edit`, `glob`, `grep`, `shell`, `git_log`,
+`git_show`, `git_diff`, `git_blame`), and an omitted or
 empty `permissions` list meant allow-all. Breaking configurations:
 
 - An agent that omits `tools` now has **no** executable tools in isolated mode;

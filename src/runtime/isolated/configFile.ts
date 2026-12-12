@@ -2,6 +2,7 @@ import type { ResolvedIsolatedConfig } from "./config";
 import type { AgentManifest } from "./manifest";
 
 const GUARD_PLUGIN_PATH = "/opt/foundry/plugins/guard";
+const GIT_TOOLS_PLUGIN_PATH = "/opt/foundry/plugins/git-tools";
 const BROKER_PLUGIN_PATH = "/opt/foundry/plugins/broker";
 
 /** The stable id the guard plugin exposes to readiness. */
@@ -44,7 +45,7 @@ export function generateOpenCodeConfig(
     };
   }
 
-  const plugins = [GUARD_PLUGIN_PATH];
+  const plugins = [GUARD_PLUGIN_PATH, GIT_TOOLS_PLUGIN_PATH];
   if ((manifest.brokeredTools?.length ?? 0) > 0) plugins.push(BROKER_PLUGIN_PATH);
 
   return JSON.stringify(

@@ -179,7 +179,18 @@ describe("buildManifest", () => {
     });
     const entry = buildManifest(policy, [agent]).agents.writer!;
 
-    expect(PHASE1_SAFE_TOOLS).toEqual(["read", "write", "edit", "glob", "grep", "shell"]);
+    expect(PHASE1_SAFE_TOOLS).toEqual([
+      "read",
+      "write",
+      "edit",
+      "glob",
+      "grep",
+      "shell",
+      "git_log",
+      "git_show",
+      "git_diff",
+      "git_blame",
+    ]);
     expect(entry.tools.allow).toEqual(["read", "write"]);
     expect(entry.tools.deny).toEqual(
       expect.arrayContaining(["unknown_tool", "mcp__server__search", "mcp__*"]),
