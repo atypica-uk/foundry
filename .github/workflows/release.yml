@@ -6,8 +6,12 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag to publish
-        required: true
+        description: Existing release tag to publish (omit for a dry run)
+        required: false
+      dry_run:
+        description: Build and push the image, verify the pin, then stop before npm publish
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -95,17 +99,19 @@ jobs:
         github.event_name == 'workflow_dispatch'
       )
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     environment: npm
     permissions:
       contents: read
       id-token: write
+      packages: write
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || needs.release-please.outputs.tag_name }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.tag || github.sha }}
           persist-credentials: false
       - name: Verify the tag matches the package version
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
         env:
           TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || needs.release-please.outputs.tag_name }}
         run: |
@@ -116,5 +122,67 @@ jobs:
           test "${TAG#v}" = "$(node -p "require('./package.json').version")"
       - uses: jdx/mise-action@v5
       - run: mise run install
+      - name: Resolve the image reference and tag
+        id: image-tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          ref=ghcr.io/atypica-uk/foundry-isolated
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            tag="${version}-dry-run-${GITHUB_RUN_ID}"
+          else
+            tag="$version"
+          fi
+          {
+            echo "version=$version"
+            echo "ref=$ref"
+            echo "tag=$tag"
+            echo "tags<<EOF"
+            echo "$ref:$tag"
+            if [ "${{ inputs.dry_run }}" != "true" ]; then
+              echo "$ref:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push the isolated image
+        id: image
+        uses: docker/build-push-action@v6
+        with:
+          context: isolated
+          file: isolated/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.image-tag.outputs.tags }}
+          provenance: mode=max
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Pin the image digest in the package
+        run: |
+          node scripts/write-isolated-image.mjs \
+            "${{ steps.image-tag.outputs.ref }}" \
+            "${{ steps.image.outputs.digest }}"
       - run: mise run pack-smoke
+      - name: Verify the version, digest and package pin
+        run: node scripts/check-isolated-image.mjs "${{ steps.image-tag.outputs.tag }}"
+      - name: Make the image package public
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api --method PATCH \
+            "/orgs/atypica-uk/packages/container/foundry-isolated" \
+            -f visibility=public >/dev/null \
+            || echo "Set the GHCR package visibility to public manually"
+      - name: Stop after the image dry run
+        if: ${{ inputs.dry_run }}
+        run: echo "Dry run complete; the package was not published."
       - run: npm publish --provenance --access public
+        if: ${{ !inputs.dry_run }}

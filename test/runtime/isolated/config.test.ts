@@ -14,7 +14,10 @@ import { defineAgent } from "../../../src/descriptors/agent";
 import { defineTool } from "../../../src/descriptors/tool";
 import { FoundryError } from "../../../src/runtime/errors";
 import {
+  DEFAULT_ISOLATED_IMAGE,
+  LOCAL_ISOLATED_IMAGE,
   PROVIDER_REGISTRY,
+  resolveDefaultIsolatedImage,
   resolveIsolatedConfig,
   type IsolatedRuntimeOptions,
 } from "../../../src/runtime/isolated/config";
@@ -102,6 +105,20 @@ describe("PROVIDER_REGISTRY", () => {
   });
 });
 
+describe("resolveDefaultIsolatedImage", () => {
+  it("pins a packaged digest and falls back to the local image", () => {
+    expect(
+      resolveDefaultIsolatedImage("ghcr.io/atypica-uk/foundry-isolated", "sha256:abc"),
+    ).toBe("ghcr.io/atypica-uk/foundry-isolated@sha256:abc");
+    expect(
+      resolveDefaultIsolatedImage("ghcr.io/atypica-uk/foundry-isolated", null),
+    ).toBe(LOCAL_ISOLATED_IMAGE);
+    expect(
+      resolveDefaultIsolatedImage("ghcr.io/atypica-uk/foundry-isolated", ""),
+    ).toBe(LOCAL_ISOLATED_IMAGE);
+  });
+});
+
 describe("resolveIsolatedConfig", () => {
   let root: string;
   let workspace: string;
@@ -141,7 +158,9 @@ describe("resolveIsolatedConfig", () => {
       agents,
     );
 
-    expect(resolved.image).toBe("foundry/isolated:dev");
+    expect(resolved.image).toBe(DEFAULT_ISOLATED_IMAGE);
+    expect(resolved.defaultImage).toBe(true);
+    expect(resolved.pull).toBe(true);
     expect(resolved.command).toBe("docker");
     expect(resolved.workspace).toBe(workspace);
     expect(resolved.credentials).toEqual({ anthropic: "sk-ant" });
@@ -179,9 +198,32 @@ describe("resolveIsolatedConfig", () => {
     );
 
     expect(resolved.image).toBe("custom/image:tag");
+    expect(resolved.defaultImage).toBe(false);
     expect(resolved.command).toBe("podman");
     expect(resolved.routes.anthropic?.baseURL).toBe("https://gateway.internal/v1");
     expect(resolved.credentials).toEqual({ anthropic: "explicit-key" });
+  });
+
+  it("accepts pull: false and rejects a non-boolean pull", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+
+    const resolved = resolveIsolatedConfig(
+      options({ pull: false }),
+      singleProviderPolicy("anthropic"),
+      agents,
+    );
+    expect(resolved.pull).toBe(false);
+    expect(resolved.defaultImage).toBe(true);
+
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          options({ pull: "yes" as never }),
+          singleProviderPolicy("anthropic"),
+          agents,
+        ),
+      "INVALID_DESCRIPTOR",
+    );
   });
 
   it("routes every configured provider and ignores unused credentials", () => {

@@ -186,9 +186,10 @@ with a per-instance token mounted read-only; the host resolves every call to an
 active run, re-checks the agent's declared tools and capabilities, and bounds
 input, output and time. The agent container stays on `--network none`; the
 handler and its credentials live on the host, and the declared `egress` policy
-is not enforced against arbitrary handler code in v1. Startup inspects the
-locally built image (it never pulls) and
-fails closed with `RUNTIME_BOOT_FAILED` unless the guard, broker plugin (when
+is not enforced against arbitrary handler code in v1. Startup pulls the packaged
+digest-pinned image when it is absent (unless `runtime.pull` is false), never
+pulls a custom image, and fails closed with `RUNTIME_BOOT_FAILED` unless the
+guard, broker plugin (when
 active), agents, models and control health are ready.
 
 Even in isolated mode, the workspace is writable by default (including any
@@ -197,7 +198,9 @@ it read-only and rejects agents declaring `write`/`edit`. Shell is arbitrary
 code inside the container, the local
 server API and its tokens (including the control token) are reachable by the
 agent, the proxy key can be used for any allowed model path while the run lives,
-and the container daemon and a caller-supplied image are trusted. A credential
+and the container daemon, the registry and a caller-supplied image are trusted.
+The packaged default image is pinned by digest; a custom image is trusted exactly
+as supplied and is never pulled. A credential
 source callback is trusted host code: it can read host credentials and must not
 log tokens; a failed refresh removes that provider's credential. A hard kill can
 orphan containers, the network and IPC directories; the next isolated startup

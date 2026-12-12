@@ -27,7 +27,8 @@ type RuntimeOptions =
     }
   | {
       mode: "isolated";
-      image?: string;
+      image?: string;             // default: packaged GHCR digest, or foundry/isolated:dev in a source checkout
+      pull?: boolean;             // pull the packaged default image when absent; default true
       containerCommand?: string;
       workspace?: string | { path: string; readOnly?: boolean };
       labels?: Record<string, string>;
@@ -94,7 +95,8 @@ const foundry = await createFoundry({
   runtime: {
     mode: "isolated",
     workspace: "/srv/checkout",
-    image: "foundry/isolated:dev",
+    // Omit the image to use the packaged digest-pinned image; for a local build:
+    // image: "foundry/isolated:dev",
     proxy: {
       credentials: { anthropic: process.env.ANTHROPIC_API_KEY! },
       // Ollama and unlisted providers need a reachable route:
@@ -147,14 +149,18 @@ const foundry = await createFoundry({
   It removes `foundry-<instanceID>-agent`, `foundry-<instanceID>-proxy`, the
   matching network and the `foundry-ipc-<instanceID>-*` directory. It is
   best-effort and does not check whether the owner process is still alive.
-- **Image.** Build the default image with `mise run isolated-image`, which builds
-  `foundry/isolated:dev` from `isolated/`. The executor only inspects the local
-  image; it never pulls. A missing image fails with `RUNTIME_BOOT_FAILED` and an
-  instruction to run that task. The gated isolated integration test labels its
-  build with a content hash (`foundry.source`) and rebuilds when the hash no
-  longer matches `isolated/` or the host `src/runtime/isolated/` code; `mise run
-  isolated-image` always rebuilds. A custom
-  `image` is trusted exactly as supplied.
+- **Image.** The published package defaults to
+  `ghcr.io/atypica-uk/foundry-isolated@sha256:...`; the digest is pinned in
+  `src/isolated-image.json` and matches the package version. If the image is
+  absent locally, the executor pulls it by digest. Set `runtime.pull: false` for
+  air-gapped or pre-pulled hosts. A custom `image` is trusted exactly as
+  supplied and is never pulled; pull it yourself. A missing custom image or a
+  disabled pull fails with `RUNTIME_BOOT_FAILED`.
+  A source checkout has no pinned digest, so the default is
+  `foundry/isolated:dev`. Build it with `mise run isolated-image`, which builds
+  from `isolated/` and always rebuilds. The gated isolated integration test
+  labels its build with a content hash (`foundry.source`) and rebuilds when the
+  hash no longer matches `isolated/` or the host `src/runtime/isolated/` code.
 - The image is a non-root Node 26.4+ Debian slim with `git`, `ca-certificates`,
   `ripgrep` and `pnpm`. It does not include `mise`; use the project's npm/pnpm
   scripts against dependencies already present in the workspace, or a custom
@@ -494,10 +500,11 @@ console.log(result.repo?.dirty, result.repo?.changedFiles, result.repo?.diff);
   host never runs Git on the agent's worktree in any mode.
 - **Sandbox configuration.** Embedded and client modes accept
   `runtime.captureSandbox` (`containerCommand`, `image`, `timeoutMs`); the
-  defaults are `docker`, `foundry/isolated:dev` and 15 seconds. Build the image
-  with `mise run isolated-image`. Capture never pulls an image (`--pull=never`):
-  if the container CLI or local image is unavailable, capture fails closed with
-  `REPO_STATE_FAILED`.
+  defaults are `docker`, `foundry/isolated:dev` and 15 seconds. Capture still
+  uses a local image: build it with `mise run isolated-image` or set
+  `captureSandbox.image` to a pre-pulled image. Capture never pulls an image
+  (`--pull=never`): if the container CLI or local image is unavailable, capture
+  fails closed with `REPO_STATE_FAILED`.
 - **Sandbox boundary.** The capture container has no network, no credentials or
   control token, dropped capabilities, `no-new-privileges`, a size-bounded
   `/tmp`, and a read-only mount of the run directory, so Git cannot write the

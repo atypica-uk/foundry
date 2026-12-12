@@ -94,6 +94,9 @@ export const READINESS_TIMEOUT_MS = 10_000;
 /** The default deadline for one container CLI invocation. */
 export const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
 
+/** The image pull deadline; pulls run outside the normal command timeout. */
+export const DEFAULT_PULL_TIMEOUT_MS = 300_000;
+
 const CONTROL_PROBE_TIMEOUT_MS = 1_000;
 
 const CONTAINER_UID_FALLBACK = 1000;
@@ -908,7 +911,13 @@ function agentRunArgs(
   ];
 }
 
-async function ensureImage(runner: ContainerRunner, image: string): Promise<void> {
+async function ensureImage(
+  runner: ContainerRunner,
+  pullRunner: ContainerRunner,
+  image: string,
+  pull: boolean,
+  defaultImage: boolean,
+): Promise<void> {
   let result: ContainerRunResult;
   try {
     result = await runner(["image", "inspect", image]);
@@ -918,9 +927,25 @@ async function ensureImage(runner: ContainerRunner, image: string): Promise<void
       error,
     );
   }
-  if (result.code !== 0) {
+  if (result.code === 0) return;
+  if (!defaultImage || !pull) {
+    const reason = defaultImage
+      ? "pull is disabled; set runtime.pull to true or pull it manually"
+      : 'custom images are never pulled; pull it manually or use "mise run isolated-image" for the development image';
+    throw bootFailed(`Container image "${image}" is not available locally; ${reason}`);
+  }
+  let pulled: ContainerRunResult;
+  try {
+    pulled = await pullRunner(["pull", image]);
+  } catch (error) {
     throw bootFailed(
-      `Container image "${image}" is not available locally; run "mise run isolated-image" to build it`,
+      `Failed to pull the container image: ${error instanceof Error ? error.message : String(error)}`,
+      error,
+    );
+  }
+  if (pulled.code !== 0) {
+    throw bootFailed(
+      `Failed to pull the container image "${image}": ${pulled.stderr.trim() || `exit code ${pulled.code}`}`,
     );
   }
 }
@@ -1131,6 +1156,11 @@ export async function startContainerSet(
     options.runner ?? createContainerRunner(resolved.command, commandTimeoutMs),
     commandTimeoutMs,
   );
+  const pullRunner = withCommandTimeout(
+    options.runner ??
+      createContainerRunner(resolved.command, DEFAULT_PULL_TIMEOUT_MS),
+    DEFAULT_PULL_TIMEOUT_MS,
+  );
   const exec = options.exec ?? createContainerExec(resolved);
   const ownerPID = options.ownerPID ?? process.pid;
   const identity = hostIdentity();
@@ -1257,7 +1287,15 @@ export async function startContainerSet(
 
     writeFileSync(envFile, generateProxyEnvironment(resolved), { mode: 0o600 });
 
-    await runStep("image", () => ensureImage(runner, resolved.image));
+    await runStep("image", () =>
+      ensureImage(
+        runner,
+        pullRunner,
+        resolved.image,
+        resolved.pull,
+        resolved.defaultImage,
+      ),
+    );
     await runStep("network", async () => {
       await mustRun(
         runner,

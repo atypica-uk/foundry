@@ -15,11 +15,36 @@ import type {
   ProviderRoute,
 } from "../../plugins/contract";
 import { FoundryError } from "../errors";
+import isolatedImageConfig from "../../isolated-image.json";
 
 export type { IsolatedRuntimeOptions };
 
-/** The default locally built image; the executor never pulls an unpublished tag. */
-export const DEFAULT_ISOLATED_IMAGE = "foundry/isolated:dev";
+/** The locally built development image. */
+export const LOCAL_ISOLATED_IMAGE = "foundry/isolated:dev";
+
+const packagedImage = isolatedImageConfig as {
+  image: string;
+  digest?: string | null;
+};
+
+/**
+ * Resolves the packaged default image reference. A digest pins the public
+ * image; without one (a source checkout), the local development image is used.
+ */
+export function resolveDefaultIsolatedImage(
+  image: string,
+  digest: string | null | undefined,
+): string {
+  return typeof digest === "string" && digest !== ""
+    ? `${image}@${digest}`
+    : LOCAL_ISOLATED_IMAGE;
+}
+
+/** The default isolated image: the packaged digest or the local development image. */
+export const DEFAULT_ISOLATED_IMAGE = resolveDefaultIsolatedImage(
+  packagedImage.image,
+  packagedImage.digest,
+);
 
 /** The default container command. */
 export const DEFAULT_CONTAINER_COMMAND = "docker";
@@ -96,6 +121,10 @@ export interface ResolvedProviderRoute {
 export interface ResolvedIsolatedConfig {
   instanceID: string;
   image: string;
+  /** Whether the packaged default image may be pulled when it is absent. */
+  pull: boolean;
+  /** Whether the image is the packaged default; custom images are never pulled. */
+  defaultImage: boolean;
   command: string;
   workspace: string;
   /** Whether the workspace is bind-mounted read-only into the agent container. */
@@ -336,6 +365,18 @@ function assertStringOption(name: string, value: unknown, fallback: string): str
   return value;
 }
 
+function assertBooleanOption(
+  name: string,
+  value: unknown,
+  fallback: boolean,
+): boolean {
+  if (value === undefined) return fallback;
+  if (typeof value !== "boolean") {
+    invalid(`Isolated runtime option "${name}" must be a boolean`);
+  }
+  return value;
+}
+
 function resolveLabels(value: unknown): Record<string, string> {
   if (value === undefined) return Object.create(null) as Record<string, string>;
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -444,6 +485,8 @@ export function resolveIsolatedConfig(
     }
   }
   const image = assertStringOption("image", options.image, DEFAULT_ISOLATED_IMAGE);
+  const defaultImage = options.image === undefined;
+  const pull = assertBooleanOption("pull", options.pull, true);
   const command = assertStringOption(
     "containerCommand",
     options.containerCommand,
@@ -552,6 +595,8 @@ export function resolveIsolatedConfig(
   return {
     instanceID,
     image,
+    pull,
+    defaultImage,
     command,
     workspace,
     workspaceReadOnly,
