@@ -46,7 +46,7 @@ Nothing specced — pick the next item from `Later`.
 | F24 | First-party GitHub API brokered-tool plugin: host-held token source, on-demand allowlisted REST reads, opt-in bounded writes (comments, reviews, issues, labels), audit, pagination and rate limits. | [#183](https://github.com/atypica-uk/foundry/issues/183); [Plugin contract §5.4/§10](superpowers/specs/2026-12-07-plugin-contract-design.md) | F16 | M |
 | F25 | Read-only **local** repository history tools for isolated agents (distinct from the GitHub API plugin, F24): `git_log`, `git_show`, `git_diff` (optionally blame), bounded and no shell, working with a read-only workspace. | [#185](https://github.com/atypica-uk/foundry/issues/185) | H7a | M |
 | F26 | Model metadata for plugin-provided and custom provider routes in isolated mode: context/output limits, pricing, modalities and reasoning variants, used by the generated config, budgets and telemetry. | [#186](https://github.com/atypica-uk/foundry/issues/186); [Plugin contract §5.3](superpowers/specs/2026-12-07-plugin-contract-design.md) | F16 | M |
-| S7 | Add an exec-based socket transport (and an interim shared `ipcRoot` option) for isolated mode when the daemon cannot see the IPC directory: sibling DinD, remote `DOCKER_HOST` and VM-backed runtimes. | [S6 spec](superpowers/specs/2026-12-12-isolated-transport-topologies.md); [#131](https://github.com/atypica-uk/foundry/issues/131) | — | M |
+| S8 | Add an exec-based socket transport for isolated mode when the daemon cannot share the IPC directory (remote `DOCKER_HOST`, VM-backed runtimes, sibling DinD without a shared volume). The shared `runtime.ipcRoot` interim shipped in 0.2.7. | [S6 spec](superpowers/specs/2026-12-12-isolated-transport-topologies.md); [#131](https://github.com/atypica-uk/foundry/issues/131) | — | M |
 
 ## Before going public
 
@@ -78,9 +78,14 @@ Nothing specced — pick the next item from `Later`.
   Docker-in-Docker sidecar (and a remote daemon without a shared path) rejects
   the host bind source and fails closed at container start. The runtime guide
   now documents the supported topologies; the exec-based transport for
-  unsupported daemons is S7
+  unsupported daemons is S8
   ([spec](superpowers/specs/2026-12-12-isolated-transport-topologies.md);
   [#131](https://github.com/atypica-uk/foundry/issues/131)).
+- S7: Shared-volume IPC root. `runtime.ipcRoot` puts the isolated IPC directory
+  on a volume visible to both the host process and the daemon, covering sibling
+  DinD with a shared volume and all four sockets (server, control, proxy and
+  broker). Shipped in 0.2.7. The exec relay for remote `DOCKER_HOST`, VM-backed
+  runtimes and sibling DinD without a shared volume remains S8 (#189).
 - R5: Isolated image registry. `@atypica/foundry@0.2.6` pins
   `ghcr.io/atypica-uk/foundry-isolated@sha256:398b2bb2069c0706096fcfec72cd3270bc3d9d833537012392265035a3393125`.
   The release workflow builds multi-arch `linux/amd64`/`linux/arm64` images with
