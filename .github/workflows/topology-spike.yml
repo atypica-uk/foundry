@@ -20,16 +20,18 @@ jobs:
     services:
       docker:
         image: docker:27-dind
+        ports:
+          - 2375:2375
         env:
           DOCKER_TLS_CERTDIR: ""
         options: --privileged
     env:
-      DOCKER_HOST: tcp://docker:2375
+      DOCKER_HOST: tcp://localhost:2375
     steps:
       - uses: actions/checkout@v7
       - name: Wait for the dind daemon
         run: |
-          for _ in $(seq 1 30); do
+          for _ in $(seq 1 60); do
             if docker info >/dev/null 2>&1; then exit 0; fi
             sleep 1
           done
