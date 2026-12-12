@@ -1,0 +1,43 @@
+name: Topology spike
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  local-daemon:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./scripts/isolated-topology-spike.sh
+        env:
+          SPIKE_EXPECT: visible
+
+  remote-daemon:
+    runs-on: ubuntu-latest
+    services:
+      docker:
+        image: docker:27-dind
+        env:
+          DOCKER_TLS_CERTDIR: ""
+        options: --privileged
+    env:
+      DOCKER_HOST: tcp://docker:2375
+    steps:
+      - uses: actions/checkout@v7
+      - name: Wait for the dind daemon
+        run: |
+          for _ in $(seq 1 30); do
+            if docker info >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          echo "dind daemon did not become ready"
+          exit 1
+      - run: ./scripts/isolated-topology-spike.sh
+        env:
+          SPIKE_EXPECT: hidden
+      - name: Record the expected boundary
+        if: always()
+        run: echo "The remote daemon cannot see the host bind-mount source, so the socket stays hidden."
