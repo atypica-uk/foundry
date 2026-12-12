@@ -43,7 +43,7 @@ Nothing specced — pick the next item from `Later`.
 | R3 | Re-evaluate the Node ≥ 26.4 floor when `@opencode/sdk` stops pulling `@opentui/core`; Foundry's own code still runs on Node 24. | FUP-23 / PR #116 | — | S |
 | R4 | Remove the Release workflow fallback once release-please fixes tagging for single-package Node repos with `include-component-in-tag: false` ([issue #1205](https://github.com/googleapis/release-please-action/issues/1205)). | PR #124 | — | S |
 | F19 | Enforce brokered-tool `egress` and host resource isolation with a broker sidecar instead of arbitrary host handlers; v1 declares egress but the handler is trusted host code. | [Plugin contract §7.4/§10.3](superpowers/specs/2026-12-07-plugin-contract-design.md); [#128](https://github.com/atypica-uk/foundry/issues/128) | F16 | L |
-| S6 | Spike isolated mode against Docker-in-Docker and remote `DOCKER_HOST` daemons; document supported topologies and follow up with a transport design if the Unix-socket IPC directory cannot cross the boundary. | [#131](https://github.com/atypica-uk/foundry/issues/131) | — | S |
+| S7 | Add an exec-based socket transport (and an interim shared `ipcRoot` option) for isolated mode when the daemon cannot see the IPC directory: sibling DinD, remote `DOCKER_HOST` and VM-backed runtimes. | [S6 spec](superpowers/specs/2026-12-12-isolated-transport-topologies.md); [#131](https://github.com/atypica-uk/foundry/issues/131) | — | M |
 
 ## Before going public
 
@@ -70,6 +70,14 @@ Nothing specced — pick the next item from `Later`.
 
 ## Done
 
+- S6: Isolated daemon topology spike. The topology probe and manual workflow
+  confirmed that a local Linux daemon sees container-created sockets, while a
+  Docker-in-Docker sidecar (and a remote daemon without a shared path) rejects
+  the host bind source and fails closed at container start. The runtime guide
+  now documents the supported topologies; the exec-based transport for
+  unsupported daemons is S7
+  ([spec](superpowers/specs/2026-12-12-isolated-transport-topologies.md);
+  [#131](https://github.com/atypica-uk/foundry/issues/131)).
 - R5: Isolated image registry. `@atypica/foundry@0.2.6` pins
   `ghcr.io/atypica-uk/foundry-isolated@sha256:398b2bb2069c0706096fcfec72cd3270bc3d9d833537012392265035a3393125`.
   The release workflow builds multi-arch `linux/amd64`/`linux/arm64` images with

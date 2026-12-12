@@ -5,6 +5,10 @@ set -euo pipefail
 # the host that started the container. This is the transport the isolated
 # executor relies on for the agent, control and proxy sockets.
 #
+# Two failures are expected when the daemon cannot share the directory: it
+# rejects the bind source before the container starts, or (when it creates an
+# empty path) the socket stays hidden. Both are reported as "hidden".
+#
 # Usage:
 #   scripts/isolated-topology-spike.sh
 #   DOCKER_HOST=tcp://docker:2375 scripts/isolated-topology-spike.sh

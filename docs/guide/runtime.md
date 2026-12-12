@@ -80,13 +80,26 @@ container runtime: Docker 20.10+ by default (for `host-gateway` support), or
 another CLI named by `containerCommand`. One container set is created per
 `Foundry` and starts lazily on the first run; concurrent runs share it.
 
-> **Platform requirement (Linux).** The host reaches the agent, control server
-> and proxy through Unix sockets that the containers create on a bind mount.
-> Docker Desktop and Podman machines run the containers inside a VM that does
-> not forward those container-created sockets back to the host, so readiness
-> fails with `RUNTIME_BOOT_FAILED`. Use a Linux Docker/Podman host (local or
-> remote) for isolated mode. Host-side repository capture in embedded/client
-> mode uses a one-shot container over stdout and does work with Docker Desktop.
+### Daemon topologies
+
+The host reaches the agent, control server and proxy through Unix sockets that
+the containers create on a bind-mounted IPC directory. The daemon must see that
+directory at the same path as the host, and the host must see the sockets.
+
+| Topology | Status |
+|---|---|
+| Local Linux Docker/Podman daemon on the same filesystem | Supported |
+| Same-container privileged DinD | Expected supported (shared filesystem) |
+| Sibling DinD with a shared IPC volume at the same path | Not exposed yet; S7 |
+| Sibling DinD or remote `DOCKER_HOST` without a shared path | Not supported; container start fails |
+| Docker Desktop / Podman VM | Not supported; readiness fails (FUP-22) |
+
+The [topology probe](../../scripts/isolated-topology-spike.sh) and the manual
+`Topology spike` workflow reproduce the boundary; the
+[spike spec](../superpowers/specs/2026-12-12-isolated-transport-topologies.md)
+records the evidence and the S7 transport design. Host-side repository capture
+in embedded/client mode uses a one-shot container over stdout and does work on
+Docker Desktop.
 
 ```ts
 const foundry = await createFoundry({

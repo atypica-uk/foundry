@@ -42,4 +42,4 @@ jobs:
           SPIKE_EXPECT: hidden
       - name: Record the expected boundary
         if: always()
-        run: echo "The remote daemon cannot see the host bind-mount source, so the socket stays hidden."
+        run: echo "The remote daemon cannot see the host bind-mount source; the container start fails closed."
