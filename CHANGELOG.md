@@ -2,6 +2,13 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.9](https://github.com/atypica-uk/foundry/compare/v0.2.8...v0.2.9) (2026-12-12)
+
+
+### Features
+
+* add model metadata for custom providers ([#193](https://github.com/atypica-uk/foundry/issues/193)) ([8d6b747](https://github.com/atypica-uk/foundry/commit/8d6b747297fedeba697a95a653b009b31046f3e7))
+
 ## [0.2.8](https://github.com/atypica-uk/foundry/compare/v0.2.7...v0.2.8) (2026-12-12)
 
 
