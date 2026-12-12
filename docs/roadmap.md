@@ -43,6 +43,7 @@ Nothing specced — pick the next item from `Later`.
 | R3 | Re-evaluate the Node ≥ 26.4 floor when `@opencode/sdk` stops pulling `@opentui/core`; Foundry's own code still runs on Node 24. | FUP-23 / PR #116 | — | S |
 | R4 | Remove the Release workflow fallback once release-please fixes tagging for single-package Node repos with `include-component-in-tag: false` ([issue #1205](https://github.com/googleapis/release-please-action/issues/1205)). | PR #124 | — | S |
 | F19 | Enforce brokered-tool `egress` and host resource isolation with a broker sidecar instead of arbitrary host handlers; v1 declares egress but the handler is trusted host code. | [Plugin contract §7.4/§10.3](superpowers/specs/2026-12-07-plugin-contract-design.md); [#128](https://github.com/atypica-uk/foundry/issues/128) | F16 | L |
+| F24 | First-party GitHub API brokered-tool plugin: host-held token source, on-demand allowlisted REST reads, opt-in bounded writes (comments, reviews, issues, labels), audit, pagination and rate limits. | [#183](https://github.com/atypica-uk/foundry/issues/183); [Plugin contract §5.4/§10](superpowers/specs/2026-12-07-plugin-contract-design.md) | F16 | M |
 | S7 | Add an exec-based socket transport (and an interim shared `ipcRoot` option) for isolated mode when the daemon cannot see the IPC directory: sibling DinD, remote `DOCKER_HOST` and VM-backed runtimes. | [S6 spec](superpowers/specs/2026-12-12-isolated-transport-topologies.md); [#131](https://github.com/atypica-uk/foundry/issues/131) | — | M |
 
 ## Before going public
