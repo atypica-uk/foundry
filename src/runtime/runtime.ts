@@ -17,7 +17,7 @@ export interface Host {
     switchAgent(input: { sessionID: string; agent: string }): Promise<unknown>;
     switchModel(input: {
       sessionID: string;
-      model: { providerID: string; id: string };
+      model: { providerID: string; id: string; variant?: string };
     }): Promise<unknown>;
     wait(input: { sessionID: string }): Promise<unknown>;
     remove?(input: { sessionID: string }): Promise<unknown>;
@@ -66,7 +66,7 @@ interface ClientLike {
     switchAgent(input: { sessionID: string; agent: string }): Promise<unknown>;
     switchModel(input: {
       sessionID: string;
-      model: { providerID: string; id: string };
+      model: { providerID: string; id: string; variant?: string };
     }): Promise<unknown>;
     wait(input: { sessionID: string }): Promise<unknown>;
     remove(input: { sessionID: string }): Promise<unknown>;
@@ -102,7 +102,7 @@ export interface EmbeddedLike {
     switchAgent(input: { sessionID: string; agent: string }): Promise<unknown>;
     switchModel(input: {
       sessionID: string;
-      model: { providerID: string; id: string };
+      model: { providerID: string; id: string; variant?: string };
     }): Promise<unknown>;
     wait(input: { sessionID: string }): Promise<unknown>;
     remove?(input: { sessionID: string }): Promise<unknown>;

@@ -330,6 +330,22 @@ describe("createFoundry (embedded via injected host)", () => {
     });
   });
 
+  it("passes a selected model variant to the host", async () => {
+    const { host, switchModelInputs } = fakeHost();
+    const foundry = await makeFoundry(host);
+
+    await foundry.run("architect", {
+      prompt: "design",
+      model: { providerID: "openrouter", modelID: "big", variant: "fast" },
+    });
+
+    expect(switchModelInputs.at(-1)?.model).toEqual({
+      providerID: "openrouter",
+      id: "big",
+      variant: "fast",
+    });
+  });
+
   it("resolves a tier model override through the policy", async () => {
     const { host, switchModelInputs } = fakeHost();
     const foundry = await makeFoundry(host);

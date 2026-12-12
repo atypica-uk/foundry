@@ -73,6 +73,12 @@ describe("resolveModels", () => {
     ]);
   });
 
+  it("preserves a selected variant", () => {
+    expect(
+      resolveModels({ providerID: "openai", modelID: "gpt-4o", variant: "fast" }, policy),
+    ).toEqual([{ providerID: "openai", modelID: "gpt-4o", variant: "fast" }]);
+  });
+
   it("returns copies so callers cannot mutate the policy", () => {
     const models = resolveModels({ tier: "fast" }, listPolicy);
     models[0]!.modelID = "mutated";

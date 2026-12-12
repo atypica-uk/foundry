@@ -1,7 +1,11 @@
 import type { AgentDescriptor } from "../descriptors/agent";
 import type { ModelPolicy } from "../descriptors/model";
 import type { ToolDescriptor } from "../descriptors/tool";
-import type { CredentialSource, FoundryPlugin } from "../plugins/contract";
+import type {
+  CredentialSource,
+  FoundryPlugin,
+  ModelMetadata,
+} from "../plugins/contract";
 import type { RetryConfig } from "../runtime/resilience";
 
 /** The isolated workspace path, optionally mounted read-only for review/audit runs. */
@@ -36,6 +40,13 @@ export interface IsolatedRuntimeOptions {
     providerBaseURLs?: Record<string, string>;
     credentials?: Record<string, string | CredentialSource>;
   };
+  /**
+   * Model metadata for plugin-provided routes and explicit unlisted providers,
+   * keyed by providerID. Entries override plugin route metadata for the same
+   * model id. Every model used on a provider without a built-in registry entry
+   * must have metadata.
+   */
+  modelMetadata?: Record<string, ModelMetadata[]>;
 }
 
 /** Options for the one-shot capture sandbox used by embedded and client modes. */

@@ -66,7 +66,7 @@ Confirm findings (default) or actively try to refute them.
 
 ### model?
 
-> `optional` **model?**: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \}
+> `optional` **model?**: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \}
 
 Overrides the verifier agent's model for this node's runs. In isolated mode
 the model must already be configured through the policy or an agent

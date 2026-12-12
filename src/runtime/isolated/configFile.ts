@@ -1,3 +1,4 @@
+import type { ModelMetadata, ModelPricing } from "../../plugins/contract";
 import type { ResolvedIsolatedConfig } from "./config";
 import type { AgentManifest } from "./manifest";
 
@@ -11,11 +12,106 @@ export const GUARD_PLUGIN_ID = "foundry.guard";
 /** The stable id the broker client plugin exposes to readiness. */
 export const BROKER_PLUGIN_ID = "foundry.broker";
 
+type PricingTier = NonNullable<ModelPricing["tiers"]>[number];
+
+function pricingEntry(
+  pricing: ModelPricing,
+  tier?: PricingTier,
+): Record<string, unknown> {
+  const cache = {
+    ...(pricing.cache?.read === undefined ? {} : { read: pricing.cache.read }),
+    ...(pricing.cache?.write === undefined ? {} : { write: pricing.cache.write }),
+    ...(tier?.cache?.read === undefined ? {} : { read: tier.cache.read }),
+    ...(tier?.cache?.write === undefined ? {} : { write: tier.cache.write }),
+  };
+  return {
+    ...(tier === undefined ? {} : { tier: { type: "context", size: tier.contextWindow } }),
+    input: tier?.input ?? pricing.input,
+    output: tier?.output ?? pricing.output,
+    ...(Object.keys(cache).length === 0 ? {} : { cache }),
+  };
+}
+
+function costEntries(pricing: ModelPricing): Record<string, unknown>[] {
+  return [
+    pricingEntry(pricing),
+    ...(pricing.tiers ?? []).map((tier) => pricingEntry(pricing, tier)),
+  ];
+}
+
+function modelConfig(
+  metadata: ModelMetadata,
+  upstreamModelID?: string,
+): Record<string, unknown> {
+  const capabilities: Record<string, unknown> = {};
+  const declared = metadata.capabilities;
+  if (declared?.tools !== undefined) capabilities.tools = declared.tools;
+  if (declared?.input !== undefined) capabilities.input = [...declared.input];
+  if (declared?.output !== undefined) capabilities.output = [...declared.output];
+  if (declared?.temperature !== undefined) capabilities.temperature = declared.temperature;
+  if (declared?.reasoning !== undefined) {
+    capabilities.reasoning = {
+      supported: declared.reasoning.supported,
+      ...(declared.reasoning.supported
+        ? {
+            ...(declared.reasoning.toggle === undefined
+              ? {}
+              : { toggle: declared.reasoning.toggle }),
+            ...(declared.reasoning.effort === undefined
+              ? {}
+              : { effort: [...declared.reasoning.effort] }),
+            ...(declared.reasoning.budget === undefined
+              ? {}
+              : { budget: { ...declared.reasoning.budget } }),
+          }
+        : {}),
+    };
+  }
+
+  return {
+    ...(upstreamModelID === undefined ? {} : { modelID: upstreamModelID }),
+    ...(metadata.name === undefined ? {} : { name: metadata.name }),
+    ...(metadata.family === undefined ? {} : { family: metadata.family }),
+    ...(metadata.type === undefined ? {} : { type: metadata.type }),
+    ...(metadata.released === undefined ? {} : { releaseDate: metadata.released }),
+    limit: {
+      context: metadata.contextWindow,
+      output: metadata.maxOutputTokens,
+      ...(metadata.maxInputTokens === undefined ? {} : { input: metadata.maxInputTokens }),
+    },
+    ...(Object.keys(capabilities).length === 0 ? {} : { capabilities }),
+    ...(metadata.pricing === undefined ? {} : { cost: costEntries(metadata.pricing) }),
+    ...(metadata.variants === undefined
+      ? {}
+      : {
+          variants: metadata.variants.map((variant) => ({
+            id: variant.id,
+            ...(variant.headers === undefined ? {} : { headers: { ...variant.headers } }),
+            ...(variant.body === undefined ? {} : { body: { ...variant.body } }),
+            ...(variant.settings === undefined ? {} : { settings: { ...variant.settings } }),
+          })),
+        }),
+  };
+}
+
+function metadataLookup(
+  models: Record<string, ModelMetadata> | undefined,
+): Map<string, ModelMetadata> {
+  const lookup = new Map<string, ModelMetadata>();
+  for (const model of Object.values(models ?? {})) {
+    lookup.set(model.id, model);
+    for (const alias of model.aliases ?? []) lookup.set(alias, model);
+  }
+  return lookup;
+}
+
 /**
  * Generates the OpenCode configuration content mounted into the agent container.
  *
  * Providers point at the proxy and carry only the proxy token. Real provider
- * keys, the server password and per-agent tool lists never appear here.
+ * keys, the server password and per-agent tool lists never appear here. Model
+ * metadata supplies context/output limits, pricing, capabilities and variants
+ * for plugin-provided and unlisted providers.
  */
 export function generateOpenCodeConfig(
   resolved: ResolvedIsolatedConfig,
@@ -23,9 +119,18 @@ export function generateOpenCodeConfig(
 ): string {
   const providers: Record<string, unknown> = Object.create(null);
   for (const providerID of Object.keys(resolved.routes)) {
-    const models: Record<string, Record<string, never>> = Object.create(null);
-    for (const modelID of manifest.models[providerID] ?? []) models[modelID] = {};
+    const route = resolved.routes[providerID]!;
+    const lookup = metadataLookup(route.models);
+    const models: Record<string, Record<string, unknown>> = Object.create(null);
+    for (const modelID of manifest.models[providerID] ?? []) {
+      const metadata = lookup.get(modelID);
+      models[modelID] =
+        metadata === undefined
+          ? {}
+          : modelConfig(metadata, modelID === metadata.id ? undefined : metadata.id);
+    }
     providers[providerID] = {
+      ...(route.canonical === undefined ? {} : { canonical: route.canonical }),
       settings: {
         baseURL: `http://127.0.0.1:4097/${providerID}`,
         apiKey: resolved.proxyToken,
@@ -40,7 +145,11 @@ export function generateOpenCodeConfig(
       system: entry.system,
       description: entry.description,
       mode: entry.mode,
-      model: { providerID: entry.model.providerID, model: entry.model.modelID },
+      model: {
+        providerID: entry.model.providerID,
+        model: entry.model.modelID,
+        ...(entry.model.variant === undefined ? {} : { variant: entry.model.variant }),
+      },
       permissions: entry.permissions,
     };
   }

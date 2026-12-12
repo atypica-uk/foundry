@@ -44,7 +44,6 @@ Nothing specced — pick the next item from `Later`.
 | R4 | Remove the Release workflow fallback once release-please fixes tagging for single-package Node repos with `include-component-in-tag: false` ([issue #1205](https://github.com/googleapis/release-please-action/issues/1205)). | PR #124 | — | S |
 | F19 | Enforce brokered-tool `egress` and host resource isolation with a broker sidecar instead of arbitrary host handlers; v1 declares egress but the handler is trusted host code. | [Plugin contract §7.4/§10.3](superpowers/specs/2026-12-07-plugin-contract-design.md); [#128](https://github.com/atypica-uk/foundry/issues/128) | F16 | L |
 | F24 | First-party GitHub API brokered-tool plugin: host-held token source, on-demand allowlisted REST reads, opt-in bounded writes (comments, reviews, issues, labels), audit, pagination and rate limits. | [#183](https://github.com/atypica-uk/foundry/issues/183); [Plugin contract §5.4/§10](superpowers/specs/2026-12-07-plugin-contract-design.md) | F16 | M |
-| F26 | Model metadata for plugin-provided and custom provider routes in isolated mode: context/output limits, pricing, modalities and reasoning variants, used by the generated config, budgets and telemetry. | [#186](https://github.com/atypica-uk/foundry/issues/186); [Plugin contract §5.3](superpowers/specs/2026-12-07-plugin-contract-design.md) | F16 | M |
 | S8 | Add an exec-based socket transport for isolated mode when the daemon cannot share the IPC directory (remote `DOCKER_HOST`, VM-backed runtimes, sibling DinD without a shared volume). The shared `runtime.ipcRoot` interim shipped in 0.2.7. | [S6 spec](superpowers/specs/2026-12-12-isolated-transport-topologies.md); [#131](https://github.com/atypica-uk/foundry/issues/131) | — | M |
 
 ## Before going public
@@ -90,6 +89,15 @@ Nothing specced — pick the next item from `Later`.
   OpenCode plugin; they run Git inside the jail against the read-only
   workspace, with bounded output/time, no shell and no host Git. Shipped in
   0.2.8 (#191).
+- F26: Model metadata for plugin-provided and custom provider routes. Provider
+  routes and `runtime.modelMetadata` declare context/output limits, pricing,
+  modalities, capabilities, variants and aliases; the generated isolated config
+  passes them to OpenCode, budgets/telemetry use declared pricing when the
+  provider omits cost, and missing metadata for a custom provider fails
+  `MODEL_UNAVAILABLE`. Routes may set `canonical` to inherit a bundled catalog.
+  Shipped in 0.2.9
+  ([spec](superpowers/specs/2026-12-12-model-metadata.md);
+  [#186](https://github.com/atypica-uk/foundry/issues/186)).
 - R5: Isolated image registry. `@atypica/foundry@0.2.6` pins
   `ghcr.io/atypica-uk/foundry-isolated@sha256:398b2bb2069c0706096fcfec72cd3270bc3d9d833537012392265035a3393125`.
   The release workflow builds multi-arch `linux/amd64`/`linux/arm64` images with
