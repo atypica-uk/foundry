@@ -713,7 +713,7 @@ describe("forEach", () => {
           },
         ],
       }),
-    ).toThrow(/nested parallel or forEach/);
+    ).not.toThrow();
 
     expect(() =>
       defineWorkflow({
@@ -744,7 +744,7 @@ describe("forEach", () => {
           },
         ],
       }),
-    ).toThrow(/nested parallel or forEach/);
+    ).not.toThrow();
   });
 
   it("rejects command nodes inside forEach in client mode", async () => {
@@ -763,3 +763,350 @@ describe("forEach", () => {
     ).rejects.toMatchObject({ code: "INVALID_DESCRIPTOR" });
   });
 });
+
+describe("nested control flow", () => {
+  it("runs a parallel group inside a forEach item and tags its events", async () => {
+    const { foundry } = fakeFoundry({
+      seed: () => completed(JSON.stringify([{ id: "a" }, { id: "b" }])),
+      alpha: (input) => completed(`alpha:${input.prompt}`),
+      beta: (input) => completed(`beta:${input.prompt}`),
+      join: (input) => completed(input.prompt),
+    });
+    const workflow = workflowForBody([
+      {
+        id: "panel",
+        type: "parallel",
+        steps: [
+          {
+            id: "alpha",
+            agent: "alpha",
+            produces: { name: "left" },
+            prompt: (ctx: { item: { id: string } }) => ctx.item.id,
+          },
+          {
+            id: "beta",
+            agent: "beta",
+            produces: { name: "right" },
+            prompt: (ctx: { item: { id: string } }) => ctx.item.id,
+          },
+        ],
+      },
+      {
+        id: "join",
+        agent: "join",
+        consumes: ["left", "right"],
+        produces: { name: "out" },
+        prompt: (ctx: {
+          item: { id: string };
+          artifacts: { left: string; right: string };
+        }) => `${ctx.item.id}:${ctx.artifacts.left}/${ctx.artifacts.right}`,
+      },
+    ]);
+
+    const events: WorkflowEvent[] = [];
+    let result;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    expect(result?.artifacts.results).toEqual([
+      {
+        index: 0,
+        item: { id: "a" },
+        artifacts: { left: "alpha:a", right: "beta:a", out: "a:alpha:a/beta:a" },
+      },
+      {
+        index: 1,
+        item: { id: "b" },
+        artifacts: { left: "alpha:b", right: "beta:b", out: "b:alpha:b/beta:b" },
+      },
+    ]);
+    expect(
+      events.filter((event) => event.type === "parallel.started"),
+    ).toEqual([
+      expect.objectContaining({ parallelID: "panel", path: ["each[0]", "panel"] }),
+      expect.objectContaining({ parallelID: "panel", path: ["each[1]", "panel"] }),
+    ]);
+    expect(
+      events.filter(
+        (event) => event.type === "step.started" && event.stepID === "alpha",
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        parallelID: "panel",
+        forEachID: "each",
+        itemIndex: 0,
+        path: ["each[0]", "panel"],
+      }),
+      expect.objectContaining({
+        parallelID: "panel",
+        forEachID: "each",
+        itemIndex: 1,
+        path: ["each[1]", "panel"],
+      }),
+    ]);
+  });
+
+  it("runs a nested forEach per item and collects nested results", async () => {
+    const { foundry } = fakeFoundry({
+      seed: () =>
+        completed(
+          JSON.stringify([
+            { id: "a", parts: [1, 2] },
+            { id: "b", parts: [3] },
+          ]),
+        ),
+      worker: (input) => completed(input.prompt),
+    });
+    const workflow = workflowForBody([
+      {
+        id: "inner",
+        type: "forEach",
+        items: (ctx: { item: { parts: number[] } }) => ctx.item.parts,
+        produces: { name: "checks" },
+        steps: [
+          {
+            id: "run",
+            agent: "worker",
+            produces: { name: "done" },
+            prompt: (ctx: { item: number; index: number }) => `part:${ctx.item}:${ctx.index}`,
+          },
+        ],
+      },
+      {
+        id: "count",
+        agent: "worker",
+        consumes: ["checks"],
+        produces: { name: "out" },
+        prompt: (ctx: { artifacts: { checks: unknown[] } }) =>
+          `checks:${ctx.artifacts.checks.length}`,
+      },
+    ]);
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(result.artifacts.results).toEqual([
+      {
+        index: 0,
+        item: { id: "a", parts: [1, 2] },
+        artifacts: {
+          checks: [
+            { index: 0, item: 1, artifacts: { done: "part:1:0" } },
+            { index: 1, item: 2, artifacts: { done: "part:2:1" } },
+          ],
+          out: "checks:2",
+        },
+      },
+      {
+        index: 1,
+        item: { id: "b", parts: [3] },
+        artifacts: {
+          checks: [{ index: 0, item: 3, artifacts: { done: "part:3:0" } }],
+          out: "checks:1",
+        },
+      },
+    ]);
+  });
+
+  it("keys loops inside nested forEach items uniquely", async () => {
+    const { foundry } = fakeFoundry({
+      seed: () =>
+        completed(
+          JSON.stringify([
+            { id: "a", parts: [1] },
+            { id: "b", parts: [1] },
+          ]),
+        ),
+      worker: (input) => completed(input.prompt),
+    });
+    const workflow = workflowForBody([
+      {
+        id: "inner",
+        type: "forEach",
+        items: (ctx: { item: { parts: number[] } }) => ctx.item.parts,
+        produces: { name: "checks" },
+        steps: [
+          {
+            id: "review",
+            type: "loop",
+            until: () => true,
+            maxIterations: 1,
+            steps: [
+              { id: "work", agent: "worker", produces: { name: "done" }, prompt: () => "x" },
+            ],
+          },
+        ],
+      },
+    ]);
+
+    const events: WorkflowEvent[] = [];
+    let result;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    expect(Object.keys(result?.loops ?? {}).sort()).toEqual([
+      "each[0]:inner:0:review",
+      "each[1]:inner:0:review",
+    ]);
+    expect(
+      events.filter((event) => event.type === "loop.started"),
+    ).toEqual([
+      expect.objectContaining({
+        loopID: "review",
+        forEachID: "inner",
+        itemIndex: 0,
+        path: ["each[0]", "inner[0]", "review"],
+      }),
+      expect.objectContaining({
+        loopID: "review",
+        forEachID: "inner",
+        itemIndex: 0,
+        path: ["each[1]", "inner[0]", "review"],
+      }),
+    ]);
+    expect(
+      events.filter((event) => event.type === "forEach.started"),
+    ).toEqual([
+      expect.objectContaining({ forEachID: "each", path: ["each"] }),
+      expect.objectContaining({ forEachID: "inner", path: ["each[0]", "inner"] }),
+      expect.objectContaining({ forEachID: "inner", path: ["each[1]", "inner"] }),
+    ]);
+  });
+
+  it("fails the nested group when the item budget is exhausted", async () => {
+    const { foundry, prompts } = fakeFoundry({
+      seed: () => completed(JSON.stringify([{ id: "a" }]), usage(1)),
+      worker: (input) => completed(input.prompt),
+      reviewer: (input) => completed(input.prompt),
+    });
+    const workflow = workflowForBody([
+      {
+        id: "panel",
+        type: "parallel",
+        steps: [
+          {
+            id: "work",
+            agent: "worker",
+            produces: { name: "out" },
+            prompt: () => "x",
+          },
+          {
+            id: "review",
+            agent: "reviewer",
+            produces: { name: "review" },
+            prompt: () => "y",
+          },
+        ],
+      },
+    ]);
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, {
+      prompt: "go",
+      budget: { maxTokens: 1 },
+    })) {
+      events.push(event);
+    }
+
+    const failure = events.find((event) => event.type === "workflow.failed");
+    if (failure?.type !== "workflow.failed") throw new Error("expected workflow.failed");
+    expect(failure.error.code).toBe("BUDGET_EXCEEDED");
+    expect(prompts.worker ?? []).toEqual([]);
+  });
+
+  it("aborts a nested group and completes the workflow as aborted", async () => {
+    const controller = new AbortController();
+    const { foundry } = fakeFoundry({
+      seed: () => completed(JSON.stringify([{ id: "a" }])),
+      stopper: () => {
+        controller.abort();
+        return completed("stopped");
+      },
+      worker: (input) => completed(input.prompt),
+    });
+    const workflow = workflowForBody([
+      {
+        id: "panel",
+        type: "parallel",
+        steps: [
+          {
+            id: "stop",
+            agent: "stopper",
+            produces: { name: "stopped" },
+            prompt: () => "x",
+          },
+          {
+            id: "work",
+            agent: "worker",
+            produces: { name: "out" },
+            prompt: () => "y",
+          },
+        ],
+      },
+    ]);
+
+    const result = await runWorkflow(foundry, workflow, {
+      prompt: "go",
+      signal: controller.signal,
+    });
+
+    expect(result.status).toBe("aborted");
+  });
+
+  it("rejects nesting past the depth and concurrency bounds", () => {
+    const seed = {
+      id: "seed",
+      agent: "seed",
+      produces: { name: "items" },
+      prompt: () => "seed",
+    };
+    const nested = (depth: number, concurrency?: number): Record<string, unknown> =>
+      depth === 0
+        ? { id: "work", agent: "worker", produces: { name: "out" }, prompt: () => "x" }
+        : {
+            id: `each${depth}`,
+            type: "forEach",
+            items: "items",
+            produces: { name: `level${depth}` },
+            steps: [nested(depth - 1)],
+            ...(concurrency === undefined ? {} : { concurrency }),
+          };
+
+    expectInvalidWorkflow(() =>
+      defineWorkflow({ id: "w", steps: [seed, nested(5)] } as never),
+    );
+
+    const doubleNested = {
+      id: "outer",
+      type: "forEach",
+      items: "items",
+      produces: { name: "outerResults" },
+      concurrency: 16,
+      steps: [
+        {
+          id: "inner",
+          type: "forEach",
+          items: "items",
+          produces: { name: "innerResults" },
+          concurrency: 16,
+          steps: [{ id: "work", agent: "worker", produces: { name: "out" }, prompt: () => "x" }],
+        },
+      ],
+    };
+    expectInvalidWorkflow(() =>
+      defineWorkflow({ id: "w", steps: [seed, doubleNested] } as never),
+    );
+  });
+});
+
+function expectInvalidWorkflow(fn: () => unknown): void {
+  expect(fn).toThrow(FoundryError);
+  try {
+    fn();
+  } catch (error) {
+    expect((error as FoundryError).code).toBe("INVALID_DESCRIPTOR");
+  }
+}

@@ -77,6 +77,7 @@ interface StepTag {
   parallelID?: string;
   forEachID?: string;
   itemIndex?: number;
+  path?: string[];
 }
 
 interface StepContext extends StepTag {
@@ -208,6 +209,7 @@ function tagFieldsOf(context: StepTag): StepTag {
   if (context.parallelID !== undefined) fields.parallelID = context.parallelID;
   if (context.forEachID !== undefined) fields.forEachID = context.forEachID;
   if (context.itemIndex !== undefined) fields.itemIndex = context.itemIndex;
+  if (context.path !== undefined) fields.path = [...context.path];
   return fields;
 }
 
@@ -235,15 +237,17 @@ function byteLength(value: string): number {
   return Buffer.byteLength(value, "utf8");
 }
 
-function lastProducedName(workflow: WorkflowDescriptor): string {
-  const last = workflow.steps[workflow.steps.length - 1];
-  if (isCommand(last) || isTool(last) || isForEach(last)) return last.produces.name;
-  if (isLoop(last) || isParallel(last)) return last.steps[last.steps.length - 1].produces.name;
-  return last.produces.name;
+function lastProducedName(node: WorkflowNode): string {
+  if (isLoop(node) || isParallel(node)) {
+    return lastProducedName(node.steps[node.steps.length - 1] as WorkflowNode);
+  }
+  return node.produces.name;
 }
 
 function resolveOutput(workflow: WorkflowDescriptor, artifacts: Record<string, unknown>): unknown {
-  if (workflow.output === undefined) return artifacts[lastProducedName(workflow)];
+  if (workflow.output === undefined) {
+    return artifacts[lastProducedName(workflow.steps[workflow.steps.length - 1] as WorkflowNode)];
+  }
   if (Array.isArray(workflow.output)) {
     const out: Record<string, unknown> = {};
     for (const name of workflow.output) out[name] = artifacts[name];
@@ -1480,9 +1484,16 @@ async function* executeVerify(
 }
 
 function loopKey(context: StepTag, id: string): string {
-  return context.forEachID === undefined
-    ? id
-    : `${context.forEachID}:${context.itemIndex ?? 0}:${id}`;
+  const trail = context.path ?? [];
+  if (context.forEachID === undefined) {
+    return trail.length === 0 ? id : `${trail.join(":")}:${id}`;
+  }
+  const outer = trail.slice(0, -1);
+  return [...outer, `${context.forEachID}:${context.itemIndex ?? 0}:${id}`].join(":");
+}
+
+function childPath(context: StepTag, segment: string): string[] {
+  return [...(context.path ?? []), segment];
 }
 
 async function* executeLoop(
@@ -1494,11 +1505,13 @@ async function* executeLoop(
   context: StepContext,
   loops: Record<string, { iterations: number; converged: boolean }>,
 ): AsyncGenerator<WorkflowEvent, StepResult> {
+  const path = childPath(context, loop.id);
   yield {
     type: "loop.started",
     workflowID: workflow.id,
-    loopID: loop.id,
     ...tagFieldsOf(context),
+    loopID: loop.id,
+    path,
   };
   let iterations = 0;
   let converged = false;
@@ -1508,9 +1521,10 @@ async function* executeLoop(
     yield {
       type: "loop.iteration",
       workflowID: workflow.id,
+      ...tagFieldsOf(context),
       loopID: loop.id,
       iteration: iterations,
-      ...tagFieldsOf(context),
+      path,
     };
 
     for (const step of loop.steps) {
@@ -1523,16 +1537,49 @@ async function* executeLoop(
         loopID: loop.id,
         iteration: iterations,
         used: addRunUsage(context.used, usage),
+        path,
         ...(stepBudget === undefined ? {} : { budget: stepBudget }),
       };
-      const stepResult = yield* executeNode(
-        foundry,
-        workflow,
-        step,
-        input,
-        artifacts,
-        stepContext,
-      );
+      let stepResult: StepResult;
+      if (isLoop(step as WorkflowNode)) {
+        stepResult = yield* executeLoop(
+          foundry,
+          workflow,
+          step as LoopDescriptor,
+          input,
+          artifacts,
+          stepContext,
+          loops,
+        );
+      } else if (isForEach(step as WorkflowNode)) {
+        stepResult = yield* executeForEach(
+          foundry,
+          workflow,
+          step as ForEachDescriptor,
+          input,
+          artifacts,
+          stepContext,
+          loops,
+        );
+      } else if (isParallel(step as WorkflowNode)) {
+        stepResult = yield* executeParallel(
+          foundry,
+          workflow,
+          step as ParallelDescriptor,
+          input,
+          artifacts,
+          stepContext,
+        );
+      } else {
+        stepResult = yield* executeNode(
+          foundry,
+          workflow,
+          step as AtomicNode,
+          input,
+          artifacts,
+          stepContext,
+        );
+      }
       usage = addStepUsage(usage, stepResult);
       if (stepResult.outcome === "failed") {
         return { outcome: "failed", error: stepResult.error, usage };
@@ -1557,10 +1604,11 @@ async function* executeLoop(
   yield {
     type: "loop.completed",
     workflowID: workflow.id,
+    ...tagFieldsOf(context),
     loopID: loop.id,
     iterations,
     converged,
-    ...tagFieldsOf(context),
+    path,
   };
   return { outcome: "completed", usage };
 }
@@ -1574,6 +1622,7 @@ async function* executeForEach(
   context: StepContext,
   loops: Record<string, { iterations: number; converged: boolean }>,
 ): AsyncGenerator<WorkflowEvent, StepResult> {
+  const path = childPath(context, node.id);
   let items: unknown[];
   try {
     const source =
@@ -1600,6 +1649,7 @@ async function* executeForEach(
       workflowID: workflow.id,
       forEachID: node.id,
       error: failure,
+      path,
     };
     return { outcome: "failed", error: failure };
   }
@@ -1609,6 +1659,7 @@ async function* executeForEach(
     workflowID: workflow.id,
     forEachID: node.id,
     items: items.length,
+    path,
   };
 
   const results: ForEachItemResult[] = [];
@@ -1654,12 +1705,14 @@ async function* executeForEach(
   const runItem = async (index: number): Promise<void> => {
     if (aborted || failure !== undefined || input.signal?.aborted) return;
     const item = items[index];
+    const itemPath = childPath(context, `${node.id}[${index}]`);
     queue.push({
       type: "forEach.item.started",
       workflowID: workflow.id,
       forEachID: node.id,
       index,
       total: items.length,
+      path: itemPath,
     });
 
     const itemArtifacts = { ...artifacts };
@@ -1679,6 +1732,7 @@ async function* executeForEach(
       item,
       index,
       total: items.length,
+      path: itemPath,
       ...(itemBudget !== undefined ? { budget: itemBudget } : {}),
     };
     let itemUsage = emptyRunUsage();
@@ -1710,6 +1764,29 @@ async function* executeForEach(
               itemArtifacts,
               stepContext,
               loops,
+            ),
+          );
+        } else if (isForEach(step as WorkflowNode)) {
+          stepResult = await drain(
+            executeForEach(
+              foundry,
+              workflow,
+              step as ForEachDescriptor,
+              input,
+              itemArtifacts,
+              stepContext,
+              loops,
+            ),
+          );
+        } else if (isParallel(step as WorkflowNode)) {
+          stepResult = await drain(
+            executeParallel(
+              foundry,
+              workflow,
+              step as ParallelDescriptor,
+              input,
+              itemArtifacts,
+              stepContext,
             ),
           );
         } else {
@@ -1756,6 +1833,7 @@ async function* executeForEach(
         forEachID: node.id,
         index,
         artifacts: Object.keys(produced).length,
+        path: itemPath,
       });
     } catch (error) {
       const workflowError = itemFailure(index, error);
@@ -1766,6 +1844,7 @@ async function* executeForEach(
         forEachID: node.id,
         index,
         error: workflowError,
+        path: itemPath,
       });
       failure ??= { index, error: workflowError };
     }
@@ -1798,6 +1877,7 @@ async function* executeForEach(
       forEachID: node.id,
       index: failure.index,
       error: failure.error,
+      path,
     };
     return { outcome: "failed", error: failure.error, usage };
   }
@@ -1819,6 +1899,7 @@ async function* executeForEach(
         workflowID: workflow.id,
         forEachID: node.id,
         error: schemaFailure,
+        path,
       };
       return { outcome: "failed", error: schemaFailure, usage };
     }
@@ -1831,6 +1912,7 @@ async function* executeForEach(
     forEachID: node.id,
     items: items.length,
     failed: 0,
+    path,
   };
   return { outcome: "completed", usage };
 }
@@ -1848,8 +1930,10 @@ async function runBranch(
   runID: string,
   failures: WorkflowNodeFailure[],
   budget?: Budget,
+  tags: StepTag & Partial<Pick<StepContext, "item" | "index" | "total">> = {},
 ): Promise<StepResult> {
   const context: StepContext = {
+    ...tags,
     parallelID,
     runID,
     used,
@@ -1883,6 +1967,7 @@ async function runBranch(
         verifyID: step.id,
         error: failure,
         parallelID,
+        ...tags,
       });
     } else {
       queue.push({
@@ -1891,10 +1976,114 @@ async function runBranch(
         stepID: step.id,
         error: failure,
         parallelID,
+        ...tags,
       });
     }
     return { outcome: "failed", error: failure };
   }
+}
+
+async function* executeParallel(
+  foundry: Foundry,
+  workflow: WorkflowDescriptor,
+  node: ParallelDescriptor,
+  input: WorkflowInput,
+  artifacts: Record<string, unknown>,
+  context: StepContext,
+): AsyncGenerator<WorkflowEvent, StepResult> {
+  const tagFields = tagFieldsOf(context);
+  const path = childPath(context, node.id);
+  const branchTags: StepTag &
+    Pick<StepContext, "item" | "index" | "total"> = {
+    ...tagFields,
+    parallelID: node.id,
+    path,
+    ...(context.item !== undefined ? { item: context.item } : {}),
+    ...(context.index !== undefined ? { index: context.index } : {}),
+    ...(context.total !== undefined ? { total: context.total } : {}),
+  };
+  yield {
+    type: "parallel.started",
+    workflowID: workflow.id,
+    ...tagFields,
+    parallelID: node.id,
+    path,
+  };
+
+  const queue = createEventQueue<WorkflowEvent>();
+  const used = context.used;
+  const groupRemaining = remainingBudget(
+    input.budget,
+    aggregateUsage(used, context.workflowStart),
+  );
+  const branchBudget = divideBudget(groupRemaining, node.steps.length);
+  if (
+    input.budget !== undefined &&
+    branchBudget !== undefined &&
+    isBudgetExhausted(branchBudget, emptyRunUsage())
+  ) {
+    return {
+      outcome: "failed",
+      error: budgetFailure(
+        workflow,
+        node,
+        input.budget,
+        aggregateUsage(used, context.workflowStart),
+      ),
+    };
+  }
+
+  const branches = node.steps.map((step) =>
+    runBranch(
+      foundry,
+      workflow,
+      step,
+      input,
+      artifacts,
+      queue,
+      node.id,
+      used,
+      context.workflowStart,
+      context.runID,
+      context.failures,
+      branchBudget,
+      branchTags,
+    ),
+  );
+  void Promise.allSettled(branches).then(() => queue.close());
+
+  for await (const event of queue.drain()) yield event;
+
+  const settled = await Promise.allSettled(branches);
+  const results: StepResult[] = settled.map((entry) =>
+    entry.status === "fulfilled"
+      ? entry.value
+      : { outcome: "failed", error: normalizeError(entry.reason, "RUN_FAILED") },
+  );
+  let usage = emptyRunUsage();
+  for (const result of results) usage = addStepUsage(usage, result);
+
+  if (input.signal?.aborted || results.some((result) => result.outcome === "aborted")) {
+    return { outcome: "aborted", usage };
+  }
+
+  const branchFailures = results.filter(
+    (result): result is { outcome: "failed"; error: WorkflowError } =>
+      result.outcome === "failed",
+  );
+  yield {
+    type: "parallel.completed",
+    workflowID: workflow.id,
+    ...tagFields,
+    parallelID: node.id,
+    branches: node.steps.length,
+    failed: branchFailures.length,
+    path,
+  };
+  if (branchFailures.length > 0) {
+    return { outcome: "failed", error: branchFailures[0].error, usage };
+  }
+  return { outcome: "completed", usage };
 }
 
 /**
@@ -2025,69 +2214,25 @@ async function* streamWorkflowInternal(
     }
 
     if (isParallel(node)) {
-      yield { type: "parallel.started", workflowID: workflow.id, parallelID: node.id };
-      const queue = createEventQueue<WorkflowEvent>();
-      const used = workflowUsage;
-      const groupRemaining = remainingBudget(
-        input.budget,
-        aggregateUsage(used, workflowStart),
-      );
-      const branchBudget = divideBudget(groupRemaining, node.steps.length);
-      if (
-        input.budget !== undefined &&
-        branchBudget !== undefined &&
-        isBudgetExhausted(branchBudget, emptyRunUsage())
-      ) {
-        const error = budgetFailure(
-          workflow,
-          node,
-          input.budget,
-          aggregateUsage(used, workflowStart),
-        );
+      const result = yield* executeParallel(foundry, workflow, node, input, artifacts, {
+        runID,
+        used: workflowUsage,
+        workflowStart,
+        failures,
+      });
+      workflowUsage = addStepUsage(workflowUsage, result);
+      if (result.outcome === "failed") {
         yield {
           type: "workflow.failed",
           workflowID: workflow.id,
           error: withWorkflowUsage(
-            error,
+            result.error,
             aggregateUsage(workflowUsage, workflowStart),
           ),
         };
         return;
       }
-      const branches = node.steps.map((step) =>
-        runBranch(
-          foundry,
-          workflow,
-          step,
-          input,
-          artifacts,
-          queue,
-          node.id,
-          used,
-          workflowStart,
-          runID,
-          failures,
-          branchBudget,
-        ),
-      );
-      void Promise.allSettled(branches).then(() => queue.close());
-
-      for await (const event of queue.drain()) {
-        yield event;
-      }
-
-      const settled = await Promise.allSettled(branches);
-      const results: StepResult[] = settled.map((entry) =>
-        entry.status === "fulfilled"
-          ? entry.value
-          : { outcome: "failed", error: normalizeError(entry.reason, "RUN_FAILED") },
-      );
-
-      for (const result of results) {
-        workflowUsage = addStepUsage(workflowUsage, result);
-      }
-
-      if (input.signal?.aborted || results.some((result) => result.outcome === "aborted")) {
+      if (result.outcome === "aborted") {
         yield {
           type: "workflow.completed",
           workflowID: workflow.id,
@@ -2096,28 +2241,6 @@ async function* streamWorkflowInternal(
             artifacts,
             loops,
             failures,
-            aggregateUsage(workflowUsage, workflowStart),
-          ),
-        };
-        return;
-      }
-
-      const branchFailures = results.filter(
-        (result): result is { outcome: "failed"; error: WorkflowError } => result.outcome === "failed",
-      );
-      yield {
-        type: "parallel.completed",
-        workflowID: workflow.id,
-        parallelID: node.id,
-        branches: node.steps.length,
-        failed: branchFailures.length,
-      };
-      if (branchFailures.length > 0) {
-        yield {
-          type: "workflow.failed",
-          workflowID: workflow.id,
-          error: withWorkflowUsage(
-            branchFailures[0].error,
             aggregateUsage(workflowUsage, workflowStart),
           ),
         };
