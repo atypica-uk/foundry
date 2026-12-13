@@ -53,6 +53,15 @@ leaves the previous artifact. `"all"` selects every field.
 
 ***
 
+### continueOnError?
+
+> `optional` **continueOnError?**: `boolean`
+
+Record a failed step and continue with the next workflow node. The step
+produces no artifact; guard downstream steps with `when`.
+
+***
+
 ### id
 
 > **id**: `string`
@@ -78,6 +87,16 @@ leaves the previous artifact. `"all"` selects every field.
 #### Returns
 
 `string`
+
+***
+
+### retry?
+
+> `optional` **retry?**: `Partial`\<[`RetryConfig`](RetryConfig.md)\>
+
+Retry this step on failure, on top of the runtime's retry and model
+fallback. `attempts` counts the first run; `attempts: 1` disables retries.
+Overrides `workflow.policy.retry`.
 
 ***
 

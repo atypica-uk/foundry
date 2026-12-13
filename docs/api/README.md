@@ -63,6 +63,8 @@
 - [WorkflowContext](interfaces/WorkflowContext.md)
 - [WorkflowDescriptor](interfaces/WorkflowDescriptor.md)
 - [WorkflowInput](interfaces/WorkflowInput.md)
+- [WorkflowNodeFailure](interfaces/WorkflowNodeFailure.md)
+- [WorkflowPolicy](interfaces/WorkflowPolicy.md)
 - [WorkflowResult](interfaces/WorkflowResult.md)
 
 ## Type Aliases
@@ -100,6 +102,7 @@
 - [TierModels](type-aliases/TierModels.md)
 - [WorkflowEvent](type-aliases/WorkflowEvent.md)
 - [WorkflowNode](type-aliases/WorkflowNode.md)
+- [WorkflowNodeType](type-aliases/WorkflowNodeType.md)
 
 ## Variables
 

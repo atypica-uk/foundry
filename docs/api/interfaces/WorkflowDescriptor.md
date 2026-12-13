@@ -28,6 +28,14 @@ A declarative workflow definition.
 
 ***
 
+### policy?
+
+> `optional` **policy?**: [`WorkflowPolicy`](WorkflowPolicy.md)
+
+Default retry and continue-on-error policies for atomic nodes.
+
+***
+
 ### steps
 
 > **steps**: [`WorkflowNode`](../type-aliases/WorkflowNode.md)[]

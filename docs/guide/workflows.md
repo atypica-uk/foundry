@@ -11,8 +11,14 @@ shape; see [Control flow](control-flow.md) for those.
 interface WorkflowDescriptor {
   id: string;
   description?: string;
+  policy?: WorkflowPolicy;
   steps: WorkflowNode[];
   output?: string | string[];
+}
+
+interface WorkflowPolicy {
+  retry?: Partial<RetryConfig>;
+  continueOnError?: boolean;
 }
 ```
 
@@ -36,6 +42,8 @@ interface StepDescriptor {
   system?: RunSystemInstruction | ((ctx: WorkflowContext) => RunSystemInstruction);
   when?: (ctx: WorkflowContext) => boolean;
   budget?: Budget;
+  retry?: Partial<RetryConfig>;
+  continueOnError?: boolean;
   capture?: RepoCapture[] | "all";
 }
 ```
@@ -55,6 +63,11 @@ interface StepDescriptor {
   [Control flow](control-flow.md).
 - `budget` — optional limits for this step's run, composed narrow-only with the
   remaining workflow budget. See [Budgets and usage](#budgets-and-usage).
+- `retry` — optional workflow-level retry on top of the runtime's own retry and
+  model fallback. `attempts` counts the first run; `attempts: 1` disables it.
+  See [Retries and tolerated failures](#retries-and-tolerated-failures).
+- `continueOnError` — record a failure and continue with the next node instead
+  of failing the workflow. The step produces no artifact.
 - `capture` — opt in to a `<step.id>.repo` artifact; see
   [Repo-state artifacts](#repo-state-artifacts).
 
@@ -65,6 +78,58 @@ aggregate usage.
 `WorkflowContext` is `{ input: WorkflowInput; artifacts: Readonly<Record<string, unknown>> }`,
 where `WorkflowInput` is
 `{ prompt, directory?, files?, signal?, capabilities?, budget? }`.
+
+## Retries and tolerated failures
+
+Atomic nodes — steps, command gates and verify nodes — accept `retry` and
+`continueOnError`. `WorkflowDescriptor.policy` sets defaults for every atomic
+node; a node's own field overrides it.
+
+```ts
+const workflow = defineWorkflow({
+  id: "review",
+  policy: { retry: { attempts: 3, baseDelayMs: 500, maxDelayMs: 5_000 } },
+  steps: [
+    {
+      id: "review",
+      agent: "reviewer",
+      produces: { name: "review" },
+      prompt: () => "Review the change.",
+      continueOnError: true,
+    },
+    {
+      type: "command",
+      id: "tests",
+      command: "npm",
+      args: ["test"],
+      produces: { name: "tests" },
+      retry: { attempts: 1 },
+    },
+  ],
+});
+```
+
+- **Retry is on top of runtime retry.** The runtime still retries transient run
+  errors and falls back through the model tier. A workflow `retry` re-runs the
+  whole node, including artifact validation and a fresh run/session, up to
+  `attempts` total attempts. Backoff uses `baseDelayMs`, doubles, and caps at
+  `maxDelayMs`. `attempts: 1` disables workflow retry.
+- **Retry is bounded and observable.** Each retry emits `node.retrying` with
+  the next attempt, delay, node type and last error. A node that eventually
+  succeeds keeps the usage of its failed attempts, so budgets and
+  `WorkflowResult.usage` include them. Before a retry, the remaining workflow
+  and step budget is reduced by that usage.
+- **Structural failures are not retried.** `INVALID_DESCRIPTOR`,
+  `UNKNOWN_AGENT` and `BUDGET_EXCEEDED` fail immediately; a caller abort is
+  never retried. Other failures are retried when configured.
+- **`continueOnError` tolerates the final failure.** The node emits its normal
+  `step.failed`, `command.failed` or `verify.failed` event, then
+  `node.tolerated`; the workflow runs the next node. The failure is recorded in
+  `WorkflowResult.failures`, and the node's artifact is absent. Guard downstream
+  work with `when` or an explicit artifact check.
+- **Policies are per atomic node.** A loop, parallel group or `forEach` cannot
+  define `retry` or `continueOnError`; put them on the steps or branches inside.
+  A tolerated branch does not count as a failed parallel branch.
 
 ## Artifacts
 
@@ -185,6 +250,8 @@ interface CommandDescriptor {
   timeoutMs?: number;    // default 300_000; integer 1..1_800_000
   produces: ArtifactSpec;
   failOnError?: boolean; // default true
+  retry?: Partial<RetryConfig>;
+  continueOnError?: boolean;
   when?: (ctx: WorkflowContext) => boolean;
 }
 ```
@@ -334,6 +401,8 @@ interface VerifyDescriptor {
   concurrency?: number;          // default 4; integer 1..16
   capabilities?: CapabilitySet;  // intersected with the workflow baseline
   budget?: Budget;               // per verifier run, narrow-only
+  retry?: Partial<RetryConfig>;
+  continueOnError?: boolean;
   when?: (ctx: WorkflowContext) => boolean;
 }
 
@@ -634,6 +703,7 @@ interface WorkflowResult {
   artifacts: Record<string, unknown>;
   output: unknown;
   loops?: Record<string, { iterations: number; converged: boolean }>;
+  failures?: Array<{ id: string; type: "step" | "command" | "verify"; error: WorkflowError }>;
   usage?: RunUsage;
 }
 ```
@@ -645,6 +715,9 @@ interface WorkflowResult {
   - omitted → the last-produced artifact's value.
 - `loops` — one entry per loop node, with the number of iterations run and
   whether `until` was satisfied. Present only when the workflow contains loops.
+- `failures` — failures tolerated by `continueOnError`, in execution order.
+  Present only when at least one node was tolerated. A tolerated node produces
+  no artifact.
 - `usage` — the aggregate run usage for the workflow; always populated but
   optional in the type so existing result literals keep compiling. See
   [Budgets and usage](#budgets-and-usage).

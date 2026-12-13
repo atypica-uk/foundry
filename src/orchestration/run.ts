@@ -1,7 +1,13 @@
 import { parseArtifact } from "./artifacts";
 import { WorkflowError } from "./errors";
 import { isFoundryError, normalizeError } from "../runtime/errors";
-import type { WorkflowEvent, WorkflowInput, WorkflowResult } from "./events";
+import type {
+  WorkflowEvent,
+  WorkflowInput,
+  WorkflowNodeFailure,
+  WorkflowNodeType,
+  WorkflowResult,
+} from "./events";
 import type { RunResult, RunUsage } from "../runtime/events";
 import {
   defineWorkflow,
@@ -36,6 +42,7 @@ import {
   type Budget,
 } from "../runtime/budget";
 import { addRunUsage, emptyRunUsage, usageToJson } from "../runtime/usage";
+import { resolveRetryConfig, retryDelayMs, type RetryConfig } from "../runtime/resilience";
 import type { Json } from "../types";
 import {
   intersectCapabilities,
@@ -68,10 +75,15 @@ interface StepContext extends StepTag {
   item?: unknown;
   index?: number;
   total?: number;
+  failures: WorkflowNodeFailure[];
 }
 
 type StepResult =
-  | { outcome: "completed" | "skipped" | "aborted"; error?: undefined; usage?: RunUsage }
+  | {
+      outcome: "completed" | "skipped" | "aborted" | "tolerated";
+      error?: undefined;
+      usage?: RunUsage;
+    }
   | { outcome: "failed"; error: WorkflowError; usage?: RunUsage };
 
 interface EventQueue<T> {
@@ -233,9 +245,18 @@ function abortedResult(
   workflowID: string,
   artifacts: Record<string, unknown>,
   loops: Record<string, { iterations: number; converged: boolean }>,
+  failures: WorkflowNodeFailure[],
   usage: RunUsage,
 ): WorkflowResult {
-  return { workflowID, status: "aborted", artifacts: { ...artifacts }, output: undefined, loops, usage };
+  return {
+    workflowID,
+    status: "aborted",
+    artifacts: { ...artifacts },
+    output: undefined,
+    loops,
+    ...(failures.length === 0 ? {} : { failures: [...failures] }),
+    usage,
+  };
 }
 
 function mergeUsageDetails(details: Json | undefined, usage: RunUsage): Json {
@@ -300,6 +321,211 @@ function aggregateUsage(usage: RunUsage, workflowStart: number): RunUsage {
 
 function addStepUsage(total: RunUsage, result: StepResult): RunUsage {
   return result.usage === undefined ? total : addRunUsage(total, result.usage);
+}
+
+type AtomicNode = StepDescriptor | CommandDescriptor | VerifyDescriptor;
+
+function nodeTypeOf(node: AtomicNode): WorkflowNodeType {
+  if (isCommand(node)) return "command";
+  if (isVerify(node)) return "verify";
+  return "step";
+}
+
+interface ResolvedNodePolicy {
+  retry?: RetryConfig;
+  continueOnError: boolean;
+}
+
+function resolveNodePolicy(
+  workflow: WorkflowDescriptor,
+  node: AtomicNode,
+): ResolvedNodePolicy {
+  const policy = workflow.policy;
+  const retryInput =
+    policy?.retry === undefined && node.retry === undefined
+      ? undefined
+      : { ...(policy?.retry ?? {}), ...(node.retry ?? {}) };
+  const retry = retryInput === undefined ? undefined : resolveRetryConfig(retryInput);
+  return {
+    ...(retry === undefined ? {} : { retry }),
+    continueOnError: node.continueOnError ?? policy?.continueOnError ?? false,
+  };
+}
+
+const NON_RETRYABLE_WORKFLOW_CODES: ReadonlySet<string> = new Set([
+  "INVALID_DESCRIPTOR",
+  "UNKNOWN_AGENT",
+  "BUDGET_EXCEEDED",
+]);
+
+function isWorkflowRetryable(error: WorkflowError): boolean {
+  return !NON_RETRYABLE_WORKFLOW_CODES.has(error.code);
+}
+
+function sleepWithAbort(
+  delayMs: number,
+  signal: AbortSignal | undefined,
+): Promise<"slept" | "aborted"> {
+  if (delayMs <= 0) return Promise.resolve(signal?.aborted ? "aborted" : "slept");
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve("aborted");
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve("aborted");
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve("slept");
+    }, delayMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function nodeFailureEvent(
+  workflow: WorkflowDescriptor,
+  node: AtomicNode,
+  error: WorkflowError,
+  tagFields: StepTag,
+): WorkflowEvent {
+  if (isCommand(node)) {
+    return {
+      type: "command.failed",
+      workflowID: workflow.id,
+      commandID: node.id,
+      error,
+      ...tagFields,
+    };
+  }
+  if (isVerify(node)) {
+    return {
+      type: "verify.failed",
+      workflowID: workflow.id,
+      verifyID: node.id,
+      error,
+      ...tagFields,
+    };
+  }
+  return {
+    type: "step.failed",
+    workflowID: workflow.id,
+    stepID: node.id,
+    error,
+    ...tagFields,
+  };
+}
+
+function thrownNodeFailure(
+  workflow: WorkflowDescriptor,
+  node: AtomicNode,
+  thrown: unknown,
+): WorkflowError {
+  const normalized = normalizeError(thrown, "RUN_FAILED");
+  return new WorkflowError({
+    code: normalized.code,
+    message: normalized.message,
+    details: normalized.details,
+    kind: normalized.kind,
+    retryable: normalized.retryable,
+    cause: thrown,
+    stepID: node.id,
+  });
+}
+
+async function* executeNode(
+  foundry: Foundry,
+  workflow: WorkflowDescriptor,
+  node: AtomicNode,
+  input: WorkflowInput,
+  artifacts: Record<string, unknown>,
+  context: StepContext,
+): AsyncGenerator<WorkflowEvent, StepResult> {
+  const policy = resolveNodePolicy(workflow, node);
+  const tagFields = tagFieldsOf(context);
+  const nodeType = nodeTypeOf(node);
+  let usage: RunUsage | undefined;
+  let attempt = 1;
+
+  for (;;) {
+    const attemptContext: StepContext =
+      usage === undefined
+        ? context
+        : {
+            ...context,
+            used: addRunUsage(context.used, usage),
+            ...(context.budget === undefined
+              ? {}
+              : { budget: remainingBudget(context.budget, usage) }),
+          };
+    const generator = isCommand(node)
+      ? executeCommand(foundry, workflow, node, input, artifacts, attemptContext)
+      : isVerify(node)
+        ? executeVerify(foundry, workflow, node, input, artifacts, attemptContext)
+        : executeStep(foundry, workflow, node, input, artifacts, attemptContext);
+
+    let result: StepResult;
+    try {
+      let next = await generator.next();
+      while (!next.done) {
+        yield next.value;
+        next = await generator.next();
+      }
+      result = next.value;
+    } catch (error) {
+      const failure = thrownNodeFailure(workflow, node, error);
+      yield nodeFailureEvent(workflow, node, failure, tagFields);
+      result = { outcome: "failed", error: failure };
+    }
+
+    if (result.usage !== undefined) {
+      usage = usage === undefined ? result.usage : addRunUsage(usage, result.usage);
+    }
+
+    if (result.outcome !== "failed") {
+      return usage === undefined ? result : { ...result, usage };
+    }
+
+    if (
+      policy.retry !== undefined &&
+      attempt < policy.retry.attempts &&
+      isWorkflowRetryable(result.error)
+    ) {
+      const delayMs = retryDelayMs(policy.retry, attempt);
+      yield {
+        type: "node.retrying",
+        workflowID: workflow.id,
+        nodeID: node.id,
+        nodeType,
+        attempt: attempt + 1,
+        delayMs,
+        error: result.error,
+        ...tagFields,
+      };
+      const slept = await sleepWithAbort(delayMs, input.signal);
+      if (slept === "aborted") {
+        return { outcome: "aborted", ...(usage === undefined ? {} : { usage }) };
+      }
+      attempt += 1;
+      continue;
+    }
+
+    if (policy.continueOnError) {
+      context.failures.push({ id: node.id, type: nodeType, error: result.error });
+      yield {
+        type: "node.tolerated",
+        workflowID: workflow.id,
+        nodeID: node.id,
+        nodeType,
+        error: result.error,
+        ...tagFields,
+      };
+      return { outcome: "tolerated", ...(usage === undefined ? {} : { usage }) };
+    }
+
+    return usage === undefined ? result : { ...result, usage };
+  }
 }
 
 async function* executeStep(
@@ -955,35 +1181,14 @@ async function* executeLoop(
         used: addRunUsage(context.used, usage),
         ...(stepBudget === undefined ? {} : { budget: stepBudget }),
       };
-      let stepResult: StepResult;
-      if (isCommand(step)) {
-        stepResult = yield* executeCommand(
-          foundry,
-          workflow,
-          step,
-          input,
-          artifacts,
-          stepContext,
-        );
-      } else if (isVerify(step)) {
-        stepResult = yield* executeVerify(
-          foundry,
-          workflow,
-          step,
-          input,
-          artifacts,
-          stepContext,
-        );
-      } else {
-        stepResult = yield* executeStep(
-          foundry,
-          workflow,
-          step,
-          input,
-          artifacts,
-          stepContext,
-        );
-      }
+      const stepResult = yield* executeNode(
+        foundry,
+        workflow,
+        step,
+        input,
+        artifacts,
+        stepContext,
+      );
       usage = addStepUsage(usage, stepResult);
       if (stepResult.outcome === "failed") {
         return { outcome: "failed", error: stepResult.error, usage };
@@ -1151,15 +1356,7 @@ async function* executeForEach(
           ...(stepBudget !== undefined ? { budget: stepBudget } : {}),
         };
         let stepResult: StepResult;
-        if (isCommand(step)) {
-          stepResult = await drain(
-            executeCommand(foundry, workflow, step, input, itemArtifacts, stepContext),
-          );
-        } else if (isVerify(step)) {
-          stepResult = await drain(
-            executeVerify(foundry, workflow, step, input, itemArtifacts, stepContext),
-          );
-        } else if (isLoop(step as WorkflowNode)) {
+        if (isLoop(step as WorkflowNode)) {
           stepResult = await drain(
             executeLoop(
               foundry,
@@ -1173,10 +1370,10 @@ async function* executeForEach(
           );
         } else {
           stepResult = await drain(
-            executeStep(
+            executeNode(
               foundry,
               workflow,
-              step as StepDescriptor,
+              step as AtomicNode,
               input,
               itemArtifacts,
               stepContext,
@@ -1304,12 +1501,17 @@ async function runBranch(
   parallelID: string,
   used: RunUsage,
   workflowStart: number,
+  failures: WorkflowNodeFailure[],
   budget?: Budget,
 ): Promise<StepResult> {
-  const context = { parallelID, used, workflowStart, ...(budget !== undefined ? { budget } : {}) };
-  const generator = isVerify(step)
-    ? executeVerify(foundry, workflow, step, input, artifacts, context)
-    : executeStep(foundry, workflow, step, input, artifacts, context);
+  const context: StepContext = {
+    parallelID,
+    used,
+    workflowStart,
+    failures,
+    ...(budget !== undefined ? { budget } : {}),
+  };
+  const generator = executeNode(foundry, workflow, step, input, artifacts, context);
   try {
     let next = await generator.next();
     while (!next.done) {
@@ -1390,6 +1592,7 @@ async function* streamWorkflowInternal(
   const workflowStart = Date.now();
   const artifacts: Record<string, unknown> = {};
   const loops: Record<string, { iterations: number; converged: boolean }> = {};
+  const failures: WorkflowNodeFailure[] = [];
   let workflowUsage = emptyRunUsage();
 
   yield { type: "workflow.started", workflowID: workflow.id, runID };
@@ -1402,7 +1605,7 @@ async function* streamWorkflowInternal(
         node,
         input,
         artifacts,
-        { used: workflowUsage, workflowStart },
+        { used: workflowUsage, workflowStart, failures },
         loops,
       );
       workflowUsage = addStepUsage(workflowUsage, result);
@@ -1425,6 +1628,7 @@ async function* streamWorkflowInternal(
             workflow.id,
             artifacts,
             loops,
+            failures,
             aggregateUsage(workflowUsage, workflowStart),
           ),
         };
@@ -1440,7 +1644,7 @@ async function* streamWorkflowInternal(
         node,
         input,
         artifacts,
-        { used: workflowUsage, workflowStart },
+        { used: workflowUsage, workflowStart, failures },
         loops,
       );
       workflowUsage = addStepUsage(workflowUsage, result);
@@ -1463,6 +1667,7 @@ async function* streamWorkflowInternal(
             workflow.id,
             artifacts,
             loops,
+            failures,
             aggregateUsage(workflowUsage, workflowStart),
           ),
         };
@@ -1512,6 +1717,7 @@ async function* streamWorkflowInternal(
           node.id,
           used,
           workflowStart,
+          failures,
           branchBudget,
         ),
       );
@@ -1540,13 +1746,14 @@ async function* streamWorkflowInternal(
             workflow.id,
             artifacts,
             loops,
+            failures,
             aggregateUsage(workflowUsage, workflowStart),
           ),
         };
         return;
       }
 
-      const failures = results.filter(
+      const branchFailures = results.filter(
         (result): result is { outcome: "failed"; error: WorkflowError } => result.outcome === "failed",
       );
       yield {
@@ -1554,14 +1761,14 @@ async function* streamWorkflowInternal(
         workflowID: workflow.id,
         parallelID: node.id,
         branches: node.steps.length,
-        failed: failures.length,
+        failed: branchFailures.length,
       };
-      if (failures.length > 0) {
+      if (branchFailures.length > 0) {
         yield {
           type: "workflow.failed",
           workflowID: workflow.id,
           error: withWorkflowUsage(
-            failures[0].error,
+            branchFailures[0].error,
             aggregateUsage(workflowUsage, workflowStart),
           ),
         };
@@ -1570,23 +1777,14 @@ async function* streamWorkflowInternal(
       continue;
     }
 
-    let stepResult: StepResult;
-    if (isCommand(node)) {
-      stepResult = yield* executeCommand(foundry, workflow, node, input, artifacts, {
-        used: workflowUsage,
-        workflowStart,
-      });
-    } else if (isVerify(node)) {
-      stepResult = yield* executeVerify(foundry, workflow, node, input, artifacts, {
-        used: workflowUsage,
-        workflowStart,
-      });
-    } else {
-      stepResult = yield* executeStep(foundry, workflow, node, input, artifacts, {
-        used: workflowUsage,
-        workflowStart,
-      });
-    }
+    const stepResult = yield* executeNode(
+      foundry,
+      workflow,
+      node,
+      input,
+      artifacts,
+      { used: workflowUsage, workflowStart, failures },
+    );
     if (stepResult.outcome === "failed") {
       workflowUsage = addStepUsage(workflowUsage, stepResult);
       yield {
@@ -1608,6 +1806,7 @@ async function* streamWorkflowInternal(
           workflow.id,
           artifacts,
           loops,
+          failures,
           aggregateUsage(workflowUsage, workflowStart),
         ),
       };
@@ -1625,6 +1824,7 @@ async function* streamWorkflowInternal(
       artifacts: { ...artifacts },
       output: resolveOutput(workflow, artifacts),
       loops,
+      ...(failures.length === 0 ? {} : { failures: [...failures] }),
       usage: aggregateUsage(workflowUsage, workflowStart),
     },
   };

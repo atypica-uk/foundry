@@ -5,6 +5,16 @@ import type { WorkflowError } from "./errors";
 
 export type { WorkflowInput } from "./workflow";
 
+/** The atomic node kinds that can carry a retry or continue-on-error policy. */
+export type WorkflowNodeType = "step" | "command" | "verify";
+
+/** A node failure tolerated by `continueOnError`, preserved in the workflow result. */
+export interface WorkflowNodeFailure {
+  id: string;
+  type: WorkflowNodeType;
+  error: WorkflowError;
+}
+
 /** The result of a workflow run. */
 export interface WorkflowResult {
   workflowID: string;
@@ -13,6 +23,8 @@ export interface WorkflowResult {
   output: unknown;
   /** Per-loop status; a loop inside `forEach` is keyed `<forEachID>:<itemIndex>:<loopID>`. */
   loops?: Record<string, { iterations: number; converged: boolean }>;
+  /** Failures tolerated by `continueOnError`, in execution order. */
+  failures?: WorkflowNodeFailure[];
   /** Aggregate usage for the workflow; always populated, optional so existing literals keep compiling. */
   usage?: RunUsage;
 }
@@ -26,6 +38,8 @@ export type WorkflowEvent =
   | { type: "artifact.captured"; workflowID: string; stepID: string; artifact: { name: string; value: unknown }; loopID?: string; iteration?: number; forEachID?: string; itemIndex?: number }
   | { type: "step.skipped"; workflowID: string; stepID: string; loopID?: string; iteration?: number; parallelID?: string; forEachID?: string; itemIndex?: number }
   | { type: "step.failed"; workflowID: string; stepID: string; error: WorkflowError; loopID?: string; iteration?: number; parallelID?: string; forEachID?: string; itemIndex?: number }
+  | { type: "node.retrying"; workflowID: string; nodeID: string; nodeType: WorkflowNodeType; attempt: number; delayMs: number; error: WorkflowError; loopID?: string; iteration?: number; parallelID?: string; forEachID?: string; itemIndex?: number }
+  | { type: "node.tolerated"; workflowID: string; nodeID: string; nodeType: WorkflowNodeType; error: WorkflowError; loopID?: string; iteration?: number; parallelID?: string; forEachID?: string; itemIndex?: number }
   | { type: "command.started"; workflowID: string; commandID: string; loopID?: string; iteration?: number; forEachID?: string; itemIndex?: number }
   | { type: "command.completed"; workflowID: string; commandID: string; artifact: { name: string; value: CommandResult }; failed: boolean; loopID?: string; iteration?: number; forEachID?: string; itemIndex?: number }
   | { type: "command.failed"; workflowID: string; commandID: string; error: WorkflowError; loopID?: string; iteration?: number; forEachID?: string; itemIndex?: number }

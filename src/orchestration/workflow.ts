@@ -10,6 +10,7 @@ import {
 } from "../runtime/system";
 import { validateRepoCapture, type RepoCapture } from "../runtime/repoState";
 import { MAX_GATE_TIMEOUT_MS } from "../runtime/command";
+import { resolveRetryConfig, type RetryConfig } from "../runtime/resilience";
 import { modelRefSchema, type ModelRef } from "../descriptors/model";
 import type { ArtifactSpec } from "./artifacts";
 import type { FindingsResolver, VerifyPromptContext } from "./verify";
@@ -24,6 +25,20 @@ export interface WorkflowInput {
   capabilities?: CapabilitySet;
   /** Limits for the whole workflow; step budgets compose narrow-only with the remaining workflow budget. */
   budget?: Budget;
+}
+
+/**
+ * Default policies for a workflow's atomic nodes. A node's own `retry` and
+ * `continueOnError` override them.
+ */
+export interface WorkflowPolicy {
+  /**
+   * Retry a failed atomic node. Omitted means no workflow-level retry; the
+   * runtime's own retry and model fallback still apply inside each run.
+   */
+  retry?: Partial<RetryConfig>;
+  /** Record a failed atomic node and continue with the next workflow node. */
+  continueOnError?: boolean;
 }
 
 /** Context passed to step prompts and predicates: the workflow input and latest artifacts. */
@@ -61,6 +76,17 @@ export interface StepDescriptor {
   /** Limits for this step's run, composed narrow-only with the remaining workflow budget. */
   budget?: Budget;
   /**
+   * Retry this step on failure, on top of the runtime's retry and model
+   * fallback. `attempts` counts the first run; `attempts: 1` disables retries.
+   * Overrides `workflow.policy.retry`.
+   */
+  retry?: Partial<RetryConfig>;
+  /**
+   * Record a failed step and continue with the next workflow node. The step
+   * produces no artifact; guard downstream steps with `when`.
+   */
+  continueOnError?: boolean;
+  /**
    * Capture the repository state after this step and store it as the
    * `<step.id>.repo` artifact. Isolated mode captures inside the agent
    * container; embedded and client modes use a one-shot, networkless,
@@ -85,6 +111,13 @@ export interface CommandDescriptor {
   produces: ArtifactSpec;
   /** When false, a completed non-zero/signal result is stored and the workflow continues. */
   failOnError?: boolean;
+  /**
+   * Retry this command on failure. `attempts` counts the first run; `attempts:
+   * 1` disables retries. Overrides `workflow.policy.retry`.
+   */
+  retry?: Partial<RetryConfig>;
+  /** Record a failed command and continue with the next workflow node. */
+  continueOnError?: boolean;
   when?: (ctx: WorkflowContext) => boolean;
 }
 
@@ -119,6 +152,13 @@ export interface VerifyDescriptor {
   capabilities?: CapabilitySet;
   /** Limits for each verifier run, composed narrow-only with the workflow budget. */
   budget?: Budget;
+  /**
+   * Retry a failed verify node. `attempts` counts the first run; `attempts: 1`
+   * disables retries. Overrides `workflow.policy.retry`.
+   */
+  retry?: Partial<RetryConfig>;
+  /** Record a failed verify node and continue with the next workflow node. */
+  continueOnError?: boolean;
   when?: (ctx: WorkflowContext) => boolean;
 }
 
@@ -189,12 +229,68 @@ export type WorkflowNode =
 export interface WorkflowDescriptor {
   id: string;
   description?: string;
+  /** Default retry and continue-on-error policies for atomic nodes. */
+  policy?: WorkflowPolicy;
   steps: WorkflowNode[];
   output?: string | string[];
 }
 
 function invalid(message: string): never {
   throw new FoundryError({ code: "INVALID_DESCRIPTOR", message });
+}
+
+const RETRY_FIELDS: ReadonlySet<string> = new Set([
+  "attempts",
+  "baseDelayMs",
+  "maxDelayMs",
+]);
+
+function validateRetry(value: unknown, label: string): void {
+  if (value === undefined) return;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    invalid(`${label} retry must be an object`);
+  }
+  for (const key of Object.keys(value)) {
+    if (!RETRY_FIELDS.has(key)) invalid(`${label} retry cannot define ${key}`);
+  }
+  try {
+    resolveRetryConfig(value as Partial<RetryConfig>);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    invalid(`${label} has invalid retry: ${detail}`);
+  }
+}
+
+function validateContinueOnError(value: unknown, label: string): void {
+  if (value !== undefined && typeof value !== "boolean") {
+    invalid(`${label} continueOnError must be a boolean`);
+  }
+}
+
+function validateNodePolicy(
+  node: { retry?: unknown; continueOnError?: unknown },
+  label: string,
+): void {
+  validateRetry(node.retry, label);
+  validateContinueOnError(node.continueOnError, label);
+}
+
+function validateWorkflowPolicy(workflow: WorkflowDescriptor): void {
+  if (workflow.policy === undefined) return;
+  if (
+    typeof workflow.policy !== "object" ||
+    workflow.policy === null ||
+    Array.isArray(workflow.policy)
+  ) {
+    invalid(`Workflow "${workflow.id}" policy must be an object`);
+  }
+  const record = workflow.policy as unknown as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== "retry" && key !== "continueOnError") {
+      invalid(`Workflow "${workflow.id}" policy cannot define ${key}`);
+    }
+  }
+  validateNodePolicy(workflow.policy, `Workflow "${workflow.id}" policy`);
 }
 
 function isLoop(node: WorkflowNode): node is LoopDescriptor {
@@ -225,6 +321,7 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
   if (typeof workflow.id !== "string" || workflow.id.length === 0) {
     invalid("Workflow id is required");
   }
+  validateWorkflowPolicy(workflow);
   if (!Array.isArray(workflow.steps) || workflow.steps.length === 0) {
     invalid(`Workflow "${workflow.id}" must have at least one step`);
   }
@@ -292,6 +389,7 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
         invalid(`Step "${step.id}" has invalid budget: ${detail}`);
       }
     }
+    validateNodePolicy(step, `Step "${step.id}"`);
     if (!step.produces || typeof step.produces.name !== "string" || step.produces.name.length === 0) {
       invalid(`Step "${step.id}" requires produces.name`);
     }
@@ -381,6 +479,7 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     if (command.failOnError !== undefined && typeof command.failOnError !== "boolean") {
       invalid(`Command "${command.id}" failOnError must be a boolean`);
     }
+    validateNodePolicy(command, `Command "${command.id}"`);
     if (command.when !== undefined && typeof command.when !== "function") {
       invalid(`Command "${command.id}" when must be a function`);
     }
@@ -480,6 +579,7 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
         invalid(`Verify "${verify.id}" has invalid budget: ${detail}`);
       }
     }
+    validateNodePolicy(verify, `Verify "${verify.id}"`);
     if (verify.when !== undefined && typeof verify.when !== "function") {
       invalid(`Verify "${verify.id}" when must be a function`);
     }
@@ -496,6 +596,8 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
       "concurrency",
       "capabilities",
       "budget",
+      "retry",
+      "continueOnError",
       "when",
     ]);
     const unknown = Object.keys(record).filter((key) => !allowed.has(key));
@@ -585,6 +687,12 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     ids.add(loop.id);
     if ((loop as { capture?: unknown }).capture !== undefined) {
       invalid(`Loop "${loop.id}" cannot capture repository state`);
+    }
+    if (
+      (loop as { retry?: unknown }).retry !== undefined ||
+      (loop as { continueOnError?: unknown }).continueOnError !== undefined
+    ) {
+      invalid(`Loop "${loop.id}" cannot define retry or continueOnError; set them on its steps`);
     }
     if (typeof loop.until !== "function") invalid(`Loop "${loop.id}" requires an until function`);
     if (!Number.isInteger(loop.maxIterations) || loop.maxIterations < 1) {
@@ -698,6 +806,14 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
       ids.add(node.id);
       if ((node as { capture?: unknown }).capture !== undefined) {
         invalid(`Parallel "${node.id}" cannot capture repository state`);
+      }
+      if (
+        (node as { retry?: unknown }).retry !== undefined ||
+        (node as { continueOnError?: unknown }).continueOnError !== undefined
+      ) {
+        invalid(
+          `Parallel "${node.id}" cannot define retry or continueOnError; set them on its branches`,
+        );
       }
       if (!Array.isArray(node.steps) || node.steps.length === 0) {
         invalid(`Parallel "${node.id}" must have at least one step`);

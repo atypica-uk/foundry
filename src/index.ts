@@ -157,6 +157,7 @@ export {
 export {
   defineWorkflow,
   type WorkflowDescriptor,
+  type WorkflowPolicy,
   type WorkflowNode,
   type ForEachDescriptor,
   type ForEachItemResult,
@@ -173,7 +174,13 @@ export {
 } from "./orchestration/workflow";
 export { runWorkflow, streamWorkflow } from "./orchestration/run";
 export { WorkflowError } from "./orchestration/errors";
-export type { WorkflowInput, WorkflowResult, WorkflowEvent } from "./orchestration/events";
+export type {
+  WorkflowInput,
+  WorkflowResult,
+  WorkflowEvent,
+  WorkflowNodeFailure,
+  WorkflowNodeType,
+} from "./orchestration/events";
 export type { ArtifactSpec } from "./orchestration/artifacts";
 export {
   FindingVerdict,
