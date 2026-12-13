@@ -34,7 +34,6 @@ Nothing specced — pick the next item from `Later`.
 | F5 | Run persistence, resumability and a workflow registry | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec); [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | — | L |
 | F7 | Declarative workflow authoring | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | — | L |
 | F8 | Pluggable artifact stores | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | H9 | M |
-| F28 | Workflow initial artifacts and host-executed tool steps, so a caller can seed prefetched values and run a brokered tool without an agent turn. [#198](https://github.com/atypica-uk/foundry/issues/198) | [Assay](https://github.com/atypica-uk/assay) integration; F24 | F16 | M |
 | F29 | Provider routes can declare an OpenCode adapter package and bounded provider options (for example an OpenAI-compatible package and `includeUsage`). [#199](https://github.com/atypica-uk/foundry/issues/199) | [Assay](https://github.com/atypica-uk/assay) integration; F26 | F16 | M |
 | F30 | Isolated generated config supports skill directories and a trusted, opt-in extra-plugin extension point. [#200](https://github.com/atypica-uk/foundry/issues/200) | [Assay](https://github.com/atypica-uk/assay) integration; F25 | F16 | M |
 | S1 | Evals | [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | F1 | L |
@@ -127,6 +126,12 @@ Nothing specced — pick the next item from `Later`.
   set for one workflow step, overriding the agent model; explicit step models
   use a one-item set so the isolated manifest stays complete. Shipped in 0.2.11
   ([#197](https://github.com/atypica-uk/foundry/issues/197)).
+- F28: Workflow inputs and host-executed tool steps. Workflows declare
+  `inputs` and receive `WorkflowInput.artifacts`; tool nodes call configured
+  brokered tools without an agent turn with broker bounds, `workflow` opt-in,
+  retry/continue-on-error and tool events. Shipped in 0.2.12
+  ([spec](superpowers/specs/2026-12-13-workflow-inputs-and-tool-steps.md);
+  [#198](https://github.com/atypica-uk/foundry/issues/198)).
 - R5: Isolated image registry. `@atypica/foundry@0.2.6` pins
   `ghcr.io/atypica-uk/foundry-isolated@sha256:398b2bb2069c0706096fcfec72cd3270bc3d9d833537012392265035a3393125`.
   The release workflow builds multi-arch `linux/amd64`/`linux/arm64` images with
