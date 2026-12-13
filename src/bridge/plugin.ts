@@ -47,7 +47,7 @@ function defaultPermissions(): PermissionRule[] {
 }
 
 function toOpenCodeAgent(agent: AgentDescriptor, plan: BridgePlan): Record<string, unknown> {
-  const model = resolveModel(agent.model, plan.policy);
+  const model = resolveModel(agent.model, plan.policy, plan.modelSets);
   return {
     description: agent.description,
     system: agent.system,
@@ -96,7 +96,7 @@ export function createBridgePlugin(plan: BridgePlan): BridgePlugin {
       }
 
       await ctx.model.transform((editor) => {
-        const fallback = resolveModel(undefined, plan.policy);
+        const fallback = resolveModel(undefined, plan.policy, plan.modelSets);
         editor.default.set(fallback.providerID, fallback.modelID);
       });
 

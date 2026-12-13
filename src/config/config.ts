@@ -1,5 +1,5 @@
 import type { AgentDescriptor } from "../descriptors/agent";
-import type { ModelPolicy } from "../descriptors/model";
+import type { ModelPolicy, ModelSets } from "../descriptors/model";
 import type { ToolDescriptor } from "../descriptors/tool";
 import type {
   CredentialSource,
@@ -76,6 +76,8 @@ export type AgentsConfig = AgentDescriptor[] | string;
 /** The top-level configuration for `createFoundry`. */
 export interface FoundryConfig {
   modelPolicy: ModelPolicy;
+  /** Named, task-specific ordered fallback lists referenced with `{ set: "name" }`. */
+  modelSets?: ModelSets;
   agents?: AgentsConfig;
   tools?: ToolDescriptor[];
   /** Host-side plugin extensions; provider routes and brokered tools are isolated-only. */

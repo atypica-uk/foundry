@@ -374,6 +374,24 @@ describe("createFoundry (embedded via injected host)", () => {
     expect(calls).not.toContain("create");
   });
 
+  it("fails INVALID_DESCRIPTOR for an unknown model set override", async () => {
+    const { host, calls } = fakeHost();
+    const foundry = await makeFoundry(host, {
+      modelSets: { find: [{ providerID: "openai", modelID: "gpt-4o" }] },
+    });
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "design", model: { set: "missing" } }),
+    );
+
+    expect(events.map((event) => event.type)).toEqual(["run.failed"]);
+    const terminal = events[0];
+    if (terminal?.type !== "run.failed") throw new Error("expected run.failed");
+    expect(terminal.error.code).toBe("INVALID_DESCRIPTOR");
+    expect(terminal.error.message).toContain('Unknown model set "missing"');
+    expect(calls).not.toContain("create");
+  });
+
   it("throws UNKNOWN_AGENT for an unknown id", async () => {
     const { host } = fakeHost();
     const foundry = await makeFoundry(host);
@@ -1087,6 +1105,33 @@ describe("createFoundry (embedded via injected host)", () => {
       if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
       expect(terminal.result.output).toBe("recovered");
       expect(terminal.result.sessionID).toBe("ses_2");
+    });
+
+    it("falls back through a named model set", async () => {
+      const { host, created, switchModelInputs } = fakeHost({
+        createIDs: ["ses_1", "ses_2"],
+        behaviors: {
+          ses_1: { script: [{ event: failureEvent("ses_1", unavailableError) }] },
+          ses_2: { script: [{ event: deltaEvent("ses_2", "recovered") }] },
+        },
+      });
+      const foundry = await makeFoundry(host, {
+        modelPolicy: fallbackPolicy,
+        modelSets: { review: [first, second] },
+        retry: { attempts: 1, baseDelayMs: 1, maxDelayMs: 1 },
+      });
+
+      const events = await collect(
+        foundry.stream("architect", { prompt: "x", model: { set: "review" } }),
+      );
+
+      expect(created).toEqual(["ses_1", "ses_2"]);
+      expect(switchModelInputs.map((input) => input.model)).toEqual([
+        { providerID: first.providerID, id: first.modelID },
+        { providerID: second.providerID, id: second.modelID },
+      ]);
+      expect(fallbackEvents(events)).toHaveLength(1);
+      expect(events.at(-1)?.type).toBe("run.completed");
     });
 
     it("does not retry after emitting text", async () => {

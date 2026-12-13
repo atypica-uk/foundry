@@ -8,4 +8,4 @@
 
 > **ModelRef** = `z.infer`\<*typeof* `modelRefSchema`\>
 
-A model reference: a `tier` alias or an explicit `{ providerID, modelID, variant? }`.
+A model reference: a `tier`, a named `set`, or an explicit `{ providerID, modelID, variant? }`.

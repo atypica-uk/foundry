@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   defineModelPolicy,
+  defineModelSets,
   resolveModel,
   resolveModels,
   type ModelPolicy,
+  type ModelSets,
 } from "../../src/descriptors/model";
 import { FoundryError } from "../../src/runtime/errors";
 
@@ -87,6 +89,79 @@ describe("resolveModels", () => {
       { providerID: "anthropic", modelID: "claude-haiku-4" },
     ]);
     expect(ordered[0]!.modelID).toBe("llama3.2");
+  });
+});
+
+describe("model sets", () => {
+  const sets: ModelSets = {
+    find: [
+      { providerID: "anthropic", modelID: "claude-opus", variant: "default" },
+      { providerID: "kimchi", modelID: "kimi-k3" },
+    ],
+    verify: [{ providerID: "anthropic", modelID: "claude-sonnet" }],
+  };
+
+  it("resolves a set to its ordered candidates and the first model", () => {
+    expect(resolveModels({ set: "find" }, policy, sets)).toEqual(sets.find);
+    expect(resolveModel({ set: "find" }, policy, sets)).toEqual(sets.find![0]);
+  });
+
+  it("preserves variants and cross-provider entries", () => {
+    expect(resolveModels({ set: "find" }, policy, sets)[0]).toEqual({
+      providerID: "anthropic",
+      modelID: "claude-opus",
+      variant: "default",
+    });
+    expect(resolveModels({ set: "find" }, policy, sets)[1]).toEqual({
+      providerID: "kimchi",
+      modelID: "kimi-k3",
+    });
+  });
+
+  it("throws INVALID_DESCRIPTOR for an unknown set", () => {
+    try {
+      resolveModels({ set: "missing" }, policy, sets);
+      throw new Error("should have thrown");
+    } catch (error) {
+      expect(error).toBeInstanceOf(FoundryError);
+      expect((error as FoundryError).code).toBe("INVALID_DESCRIPTOR");
+      expect((error as FoundryError).message).toContain('Unknown model set "missing"');
+    }
+  });
+
+  it("returns copies so callers cannot mutate a set", () => {
+    const models = resolveModels({ set: "find" }, policy, sets);
+    models[0]!.modelID = "mutated";
+    expect(sets.find![0]!.modelID).toBe("claude-opus");
+  });
+
+  it("validates set names, entries and duplicates", () => {
+    expect(defineModelSets(sets)).toEqual(sets);
+    for (const input of [
+      { "Bad Name": [{ providerID: "a", modelID: "b" }] },
+      { empty: [] },
+      { bad: [{ providerID: "a", modelID: "" }] },
+      {
+        duplicate: [
+          { providerID: "a", modelID: "b" },
+          { providerID: "a", modelID: "b" },
+        ],
+      },
+      {
+        duplicateVariant: [
+          { providerID: "a", modelID: "b", variant: "fast" },
+          { providerID: "a", modelID: "b", variant: "fast" },
+        ],
+      },
+    ]) {
+      expect(() => defineModelSets(input)).toThrow(/Invalid model sets/);
+    }
+  });
+
+  it("does not accept a set reference as a set entry", () => {
+    expect(() =>
+      defineModelSets({ nested: [{ set: "other" }] }),
+    ).toThrow(/Invalid model sets/);
   });
 });
 

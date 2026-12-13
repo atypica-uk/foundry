@@ -12,7 +12,7 @@ construction and later compiled into an OpenCode agent by the runtime.
 | `description` | `string` | yes | Short, human-readable summary of what the agent does. |
 | `system` | `string` | yes | The system prompt. In markdown agents this is the file body. |
 | `name` | `string` | no | Display name. Defaults to `id` when omitted. |
-| `model` | `ModelRef` | no | A `{ tier }` alias or an explicit `{ providerID, modelID }`. Falls back to the policy's `defaultTier` when omitted. |
+| `model` | `ModelRef` | no | A `{ tier }` alias, a named `{ set }`, or an explicit `{ providerID, modelID }`. Falls back to the policy's `defaultTier` when omitted. |
 | `tools` | `string[]` | no | Per-agent allowlist of tool names. Embedded: omit for the host's full set. Client: ignored (the remote server decides). Isolated: required — omitted means no executable tools. |
 | `permissions` | `PermissionRule[]` | no | Explicit `{ action, resource, effect }` rules. Embedded: omit for allow-all. Isolated: omit to derive allow rules from `tools`. |
 | `mode` | `"primary" \| "subagent"` | no | OpenCode agent mode. Defaults to `"primary"`. |
@@ -88,22 +88,28 @@ a delimited `<system_append>` block prepended to the prompt. Client-mode
 behaviour therefore depends on the remote server's OpenCode version; embedded
 and isolated mode support it directly.
 
-## Model tiers vs explicit refs
+## Model tiers, sets and explicit refs
 
-An agent's `model` is a `ModelRef`, which is either:
+An agent's `model` is a `ModelRef`, which is one of:
 
 - `{ tier: "fast" | "balanced" | "powerful" }` — resolved through the active
-  `ModelPolicy`, or
-- `{ providerID, modelID }` — an explicit provider/model pair that bypasses the
-  policy.
+  `ModelPolicy`;
+- `{ set: "find" }` — a named, task-specific fallback list from `modelSets`;
+- `{ providerID, modelID, variant? }` — an explicit provider/model pair that
+  bypasses the policy.
 
-When `model` is omitted, the policy's `defaultTier` applies. A tier holds one
-model or an ordered, non-empty list of fallbacks. `resolveModels(ref, policy)`
-returns the whole ordered list, while `resolveModel(ref, policy)` keeps its
-signature and returns the first entry:
+When `model` is omitted, the policy's `defaultTier` applies. A tier and a model
+set each hold one model or an ordered, non-empty list of fallbacks.
+`resolveModels(ref, policy, modelSets)` returns the whole ordered list, while
+`resolveModel(...)` returns the first entry:
 
 ```ts
-import { defineModelPolicy, resolveModel, resolveModels } from "@atypica/foundry";
+import {
+  defineModelPolicy,
+  defineModelSets,
+  resolveModel,
+  resolveModels,
+} from "@atypica/foundry";
 
 const modelPolicy = defineModelPolicy({
   tiers: {
@@ -117,12 +123,20 @@ const modelPolicy = defineModelPolicy({
   defaultTier: "balanced",
 });
 
-resolveModels({ tier: "balanced" }, modelPolicy); // both balanced models, in order
-resolveModel({ tier: "balanced" }, modelPolicy);  // { providerID: "anthropic", modelID: "claude-sonnet-4" }
-resolveModel(undefined, modelPolicy);             // the default tier's first model
+const modelSets = defineModelSets({
+  find: [
+    { providerID: "anthropic", modelID: "claude-opus", variant: "default" },
+    { providerID: "kimchi", modelID: "kimi-k3" },
+  ],
+  verify: [{ providerID: "anthropic", modelID: "claude-sonnet" }],
+});
+
+resolveModels({ set: "find" }, modelPolicy, modelSets); // both find models, in order
+resolveModel({ set: "find" }, modelPolicy, modelSets);  // { providerID: "anthropic", modelID: "claude-opus", variant: "default" }
+resolveModel(undefined, modelPolicy);                   // the default tier's first model
 ```
 
-An agent that targets a tier inherits the tier's order: a run tries the listed
+An agent that targets a tier or set inherits its order: a run tries the listed
 models in sequence when one is unavailable. Explicit `{ providerID, modelID }`
 overrides bypass the policy, but the first-run model check still validates them
 against the host's model list. See [Runtime: retries and

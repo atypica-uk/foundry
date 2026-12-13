@@ -623,6 +623,7 @@ async function* executeStep(
         files: input.files,
         signal: input.signal,
         ...(system !== undefined ? { system } : {}),
+        ...(step.model !== undefined ? { model: step.model } : {}),
         capabilities,
         ...(effectiveBudget !== undefined ? { budget: effectiveBudget } : {}),
         ...(step.produces.schema !== undefined

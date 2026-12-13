@@ -157,6 +157,24 @@ describe("resolveIsolatedConfig", () => {
     return { mode: "isolated", workspace, ...overrides };
   }
 
+  it("collects models from named sets", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    vi.stubEnv("OPENAI_API_KEY", "sk-openai");
+
+    const resolved = resolveIsolatedConfig(
+      options(),
+      singleProviderPolicy("anthropic"),
+      agents,
+      [],
+      [],
+      [],
+      { review: [{ providerID: "openai", modelID: "gpt-4o" }] },
+    );
+
+    expect(resolved.routes.openai).toBeDefined();
+    expect(resolved.routes.openai?.modelPaths).toEqual(["/chat/completions", "/responses", "/models"]);
+  });
+
   it("resolves defaults and registry routes", () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
 
@@ -901,6 +919,31 @@ describe("resolveIsolatedConfig", () => {
       modelPaths: ["/v1/models/*"],
       canonical: "googleVertex",
     });
+  });
+
+  it("requires metadata for a named set model on a custom provider", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    const route: ProviderRoute = {
+      providerID: "acme",
+      baseURL: "https://acme.test/v1",
+      modelPaths: ["/v1/chat"],
+      auth: { type: "bearer" },
+      credential: "acme-key",
+    };
+
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          options(),
+          singleProviderPolicy("anthropic"),
+          agents,
+          [],
+          [route],
+          [],
+          { review: [{ providerID: "acme", modelID: "model" }] },
+        ),
+      "MODEL_UNAVAILABLE",
+    );
   });
 
   it("accepts an aliased used model and rejects malformed metadata", () => {

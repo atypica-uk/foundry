@@ -1,6 +1,6 @@
 import type { FoundryConfig } from "../config/config";
 import type { AgentDescriptor } from "../descriptors/agent";
-import type { ModelPolicy } from "../descriptors/model";
+import type { ModelPolicy, ModelSets } from "../descriptors/model";
 import type { ToolDescriptor } from "../descriptors/tool";
 import { FoundryError } from "../runtime/errors";
 
@@ -8,6 +8,7 @@ export interface BridgePlan {
   agents: AgentDescriptor[];
   tools: ToolDescriptor[];
   policy: ModelPolicy;
+  modelSets: ModelSets;
 }
 
 export function buildBridgePlan(
@@ -18,6 +19,7 @@ export function buildBridgePlan(
     agents,
     tools: config.tools ?? [],
     policy: config.modelPolicy,
+    modelSets: config.modelSets ?? {},
   };
 }
 

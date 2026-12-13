@@ -76,6 +76,12 @@ export interface StepDescriptor {
   /** Limits for this step's run, composed narrow-only with the remaining workflow budget. */
   budget?: Budget;
   /**
+   * A model tier or named model set for this step, overriding the agent's model.
+   * Use a one-item model set for a one-off explicit model so the isolated
+   * manifest and startup model check can see it.
+   */
+  model?: ModelRef;
+  /**
    * Retry this step on failure, on top of the runtime's retry and model
    * fallback. `attempts` counts the first run; `attempts: 1` disables retries.
    * Overrides `workflow.policy.retry`.
@@ -387,6 +393,13 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         invalid(`Step "${step.id}" has invalid budget: ${detail}`);
+      }
+    }
+    if (step.model !== undefined) {
+      if (!modelRefSchema.safeParse(step.model).success || "providerID" in step.model) {
+        invalid(
+          `Step "${step.id}" model must be a tier or a named model set; add a one-item model set for an explicit model`,
+        );
       }
     }
     validateNodePolicy(step, `Step "${step.id}"`);

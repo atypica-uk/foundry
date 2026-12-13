@@ -33,6 +33,7 @@ describe("public API", () => {
       "defineAgent",
       "defineConfig",
       "defineModelPolicy",
+      "defineModelSets",
       "resolveModels",
       "defineTool",
       "loadAgents",

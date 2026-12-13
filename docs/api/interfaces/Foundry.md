@@ -12,7 +12,7 @@ The runtime handle: run/stream agents over the configured catalog and model poli
 
 ### agents
 
-> `readonly` **agents**: `ReadonlyMap`\<`string`, \{ `description`: `string`; `id`: `string`; `maxTokens?`: `number`; `metadata?`: `Record`\<`string`, `unknown`\>; `mode?`: `"primary"` \| `"subagent"`; `model?`: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \}; `name?`: `string`; `permissions?`: `object`[]; `system`: `string`; `temperature?`: `number`; `tools?`: `string`[]; \}\>
+> `readonly` **agents**: `ReadonlyMap`\<`string`, \{ `description`: `string`; `id`: `string`; `maxTokens?`: `number`; `metadata?`: `Record`\<`string`, `unknown`\>; `mode?`: `"primary"` \| `"subagent"`; `model?`: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `set`: `string`; \} \| \{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \}; `name?`: `string`; `permissions?`: `object`[]; `system`: `string`; `temperature?`: `number`; `tools?`: `string`[]; \}\>
 
 ***
 
@@ -51,7 +51,7 @@ The configured runtime mode.
 
 ##### agent
 
-`string` \| \{ `description`: `string`; `id`: `string`; `maxTokens?`: `number`; `metadata?`: `Record`\<`string`, `unknown`\>; `mode?`: `"primary"` \| `"subagent"`; `model?`: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \}; `name?`: `string`; `permissions?`: `object`[]; `system`: `string`; `temperature?`: `number`; `tools?`: `string`[]; \}
+`string` \| \{ `description`: `string`; `id`: `string`; `maxTokens?`: `number`; `metadata?`: `Record`\<`string`, `unknown`\>; `mode?`: `"primary"` \| `"subagent"`; `model?`: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `set`: `string`; \} \| \{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \}; `name?`: `string`; `permissions?`: `object`[]; `system`: `string`; `temperature?`: `number`; `tools?`: `string`[]; \}
 
 ##### input
 
@@ -89,7 +89,7 @@ Runs a command in the runtime's trust domain.
 
 ##### agent
 
-`string` \| \{ `description`: `string`; `id`: `string`; `maxTokens?`: `number`; `metadata?`: `Record`\<`string`, `unknown`\>; `mode?`: `"primary"` \| `"subagent"`; `model?`: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \}; `name?`: `string`; `permissions?`: `object`[]; `system`: `string`; `temperature?`: `number`; `tools?`: `string`[]; \}
+`string` \| \{ `description`: `string`; `id`: `string`; `maxTokens?`: `number`; `metadata?`: `Record`\<`string`, `unknown`\>; `mode?`: `"primary"` \| `"subagent"`; `model?`: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `set`: `string`; \} \| \{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \}; `name?`: `string`; `permissions?`: `object`[]; `system`: `string`; `temperature?`: `number`; `tools?`: `string`[]; \}
 
 ##### input
 

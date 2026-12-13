@@ -526,12 +526,14 @@ export async function createFoundry(
       plan.tools,
       resolvedPlugins.providerRoutes,
       resolvedPlugins.brokeredTools,
+      plan.modelSets,
     );
     if (internals.__host === undefined) {
       const manifest = buildManifest(
         plan.policy,
         agents,
         resolvedPlugins.brokeredTools,
+        plan.modelSets,
       );
       isolatedDeps = {
         resolved: isolated,
@@ -542,14 +544,20 @@ export async function createFoundry(
   }
 
   const configuredModels = new Set<string>();
+  const addConfiguredModel = (model: ConcreteModel): void => {
+    configuredModels.add(`${model.providerID}/${model.modelID}`);
+  };
   for (const tier of Object.values(plan.policy.tiers)) {
-    for (const model of Array.isArray(tier) ? tier : [tier]) {
-      configuredModels.add(`${model.providerID}/${model.modelID}`);
-    }
+    for (const model of Array.isArray(tier) ? tier : [tier]) addConfiguredModel(model);
+  }
+  for (const set of Object.values(plan.modelSets)) {
+    for (const model of set) addConfiguredModel(model);
   }
   for (const agent of agents) {
-    if (agent.model && "providerID" in agent.model) {
-      configuredModels.add(`${agent.model.providerID}/${agent.model.modelID}`);
+    if (agent.model !== undefined) {
+      for (const model of resolveModels(agent.model, plan.policy, plan.modelSets)) {
+        addConfiguredModel(model);
+      }
     }
   }
 
@@ -1312,7 +1320,17 @@ export async function createFoundry(
       }
       modelRef = parsed.data;
     }
-    const models = resolveModels(modelRef, plan.policy);
+    let models: ConcreteModel[];
+    try {
+      models = resolveModels(modelRef, plan.policy, plan.modelSets);
+    } catch (error) {
+      yield {
+        type: "run.failed",
+        error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid model reference"),
+        usage: terminalUsage(),
+      };
+      return;
+    }
     if (models.length === 0) {
       yield {
         type: "run.failed",

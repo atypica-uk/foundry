@@ -14,9 +14,15 @@ export {
 } from "./descriptors/tool";
 export {
   defineModelPolicy,
+  defineModelSets,
+  modelSetNameSchema,
+  modelSetSchema,
+  modelSetsSchema,
   resolveModel,
   resolveModels,
   type ModelPolicy,
+  type ModelSet,
+  type ModelSets,
   type TierModels,
   type ModelRef,
   type ModelTier,

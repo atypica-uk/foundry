@@ -6,7 +6,7 @@
 
 # Function: resolveModel()
 
-> **resolveModel**(`ref`, `policy`): `object`
+> **resolveModel**(`ref`, `policy`, `modelSets?`): `object`
 
 Resolves a `ModelRef` (or the policy default) to its first concrete `{ providerID, modelID }`.
 
@@ -14,7 +14,7 @@ Resolves a `ModelRef` (or the policy default) to its first concrete `{ providerI
 
 ### ref
 
-\{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \} \| `undefined`
+\{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `set`: `string`; \} \| \{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \} \| `undefined`
 
 ### policy
 
@@ -37,6 +37,10 @@ Resolves a `ModelRef` (or the policy default) to its first concrete `{ providerI
 #### tiers.powerful
 
 \{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \} \| `object`[] = `tierModelsSchema`
+
+### modelSets?
+
+[`ModelSets`](../type-aliases/ModelSets.md) = `{}`
 
 ## Returns
 
