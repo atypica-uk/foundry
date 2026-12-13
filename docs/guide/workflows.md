@@ -11,6 +11,7 @@ shape; see [Control flow](control-flow.md) for those.
 interface WorkflowDescriptor {
   id: string;
   description?: string;
+  inputs?: string[];
   policy?: WorkflowPolicy;
   steps: WorkflowNode[];
   output?: string | string[];
@@ -147,6 +148,36 @@ review/fix loops work — a loop can keep updating `code` until it converges.
 Within a single scope no two sibling steps may produce the same name, so the
 overwrite is always intentional (a loop-body shadow or a sequential re-produce),
 never an accidental collision at the same level.
+
+### Initial artifacts
+
+A workflow can declare the artifact names the caller supplies:
+
+```ts
+const workflow = defineWorkflow({
+  id: "review",
+  inputs: ["pull_request", "policy"],
+  steps: [{ ...uses pull_request and policy... }],
+});
+
+await runWorkflow(foundry, workflow, {
+  prompt: "Review the change.",
+  artifacts: {
+    pull_request: prefetched,
+    policy: loadedPolicy,
+  },
+});
+```
+
+- Every declared input must be present in `WorkflowInput.artifacts`; missing,
+  extra and undeclared names fail as `INVALID_DESCRIPTOR` before
+  `workflow.started`.
+- Inputs are visible to every step's `consumes` and `ctx.artifacts` and appear
+  in `WorkflowResult.artifacts`.
+- An initial input may not collide with an artifact a node produces; use a
+  distinct name or produce a new artifact.
+- Inputs are host values. In isolated mode they are passed as data, never as a
+  container mount.
 
 ## Structured artifacts
 
@@ -386,6 +417,53 @@ fatal command failure is followed by `workflow.failed`.
 > mode it runs inside the jail. It can mutate the workspace and print secrets,
 > and its `stdout`/`stderr` are sensitive like agent output. The cwd confines
 > where it starts, not what an explicit shell can do.
+
+## Host-executed tool steps
+
+A **tool node** calls a configured brokered tool on the host and stores its
+content as an artifact, without an agent turn:
+
+```ts
+interface ToolStepDescriptor {
+  type: "tool";
+  id: string;
+  tool: string;                 // a configured brokered tool name
+  input?: unknown;              // JSON-serializable; defaults to {}
+  produces: ArtifactSpec;       // schema is validation-only
+  failOnError?: boolean;        // default true
+  retry?: Partial<RetryConfig>;
+  continueOnError?: boolean;
+  when?: (ctx: WorkflowContext) => boolean;
+}
+```
+
+```ts
+{
+  type: "tool",
+  id: "pull_request",
+  tool: "github_api",
+  input: { method: "GET", path: "/repos/acme/app/pulls/12" },
+  produces: { name: "pull_request" },
+  failOnError: false,
+}
+```
+
+- Tool nodes use Foundry's brokered tools, so they are available where those
+  plugins are configured (isolated mode). A tool that needs an agent/session can
+  set `workflow: false`; the workflow rejects it before starting.
+- The tool name is checked at entry: an unconfigured tool, or one marked
+  `workflow: false`, fails `INVALID_DESCRIPTOR` before `workflow.started`.
+- Input is serialized and bounded; the handler gets a synthetic run/session
+  context and the workflow abort signal. Timeout, input size and output size
+  use the tool's bounds.
+- The artifact is the tool's `content`. When `produces.schema` is present, the
+  content is parsed and validated; a mismatch fails `ARTIFACT_VALIDATION_FAILED`.
+- An `isError` result fails the workflow unless `failOnError: false`, in which
+  case the content is stored and `tool.completed.failed` is `true`.
+- Tool nodes emit `tool.started`, `tool.completed`, `tool.failed` or
+  `tool.skipped`; they also support `retry` and `continueOnError`.
+- Tool nodes are host-side and never model-visible. A parallel group rejects
+  them, like commands.
 
 ## Verify and refute steps
 
@@ -708,7 +786,7 @@ interface WorkflowResult {
   artifacts: Record<string, unknown>;
   output: unknown;
   loops?: Record<string, { iterations: number; converged: boolean }>;
-  failures?: Array<{ id: string; type: "step" | "command" | "verify"; error: WorkflowError }>;
+  failures?: Array<{ id: string; type: "step" | "command" | "tool" | "verify"; error: WorkflowError }>;
   usage?: RunUsage;
 }
 ```

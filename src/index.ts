@@ -170,6 +170,7 @@ export {
   type ForEachStep,
   type StepDescriptor,
   type CommandDescriptor,
+  type ToolStepDescriptor,
   type VerifyDescriptor,
   type LoopStep,
   type LoopDescriptor,

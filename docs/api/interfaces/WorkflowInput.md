@@ -10,6 +10,15 @@ Input to a workflow run.
 
 ## Properties
 
+### artifacts?
+
+> `optional` **artifacts?**: `Record`\<`string`, `unknown`\>
+
+Values for the workflow's declared `inputs`. Every declared input must be
+present and no extra names are accepted.
+
+***
+
 ### budget?
 
 > `optional` **budget?**: [`Budget`](Budget.md)

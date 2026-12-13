@@ -6,7 +6,7 @@ import type { WorkflowError } from "./errors";
 export type { WorkflowInput } from "./workflow";
 
 /** The atomic node kinds that can carry a retry or continue-on-error policy. */
-export type WorkflowNodeType = "step" | "command" | "verify";
+export type WorkflowNodeType = "step" | "command" | "tool" | "verify";
 
 /** A node failure tolerated by `continueOnError`, preserved in the workflow result. */
 export interface WorkflowNodeFailure {
@@ -44,6 +44,10 @@ export type WorkflowEvent =
   | { type: "command.completed"; workflowID: string; commandID: string; artifact: { name: string; value: CommandResult }; failed: boolean; loopID?: string; iteration?: number; forEachID?: string; itemIndex?: number }
   | { type: "command.failed"; workflowID: string; commandID: string; error: WorkflowError; loopID?: string; iteration?: number; forEachID?: string; itemIndex?: number }
   | { type: "command.skipped"; workflowID: string; commandID: string; loopID?: string; iteration?: number; forEachID?: string; itemIndex?: number }
+  | { type: "tool.started"; workflowID: string; toolID: string; tool: string; loopID?: string; iteration?: number; forEachID?: string; itemIndex?: number }
+  | { type: "tool.completed"; workflowID: string; toolID: string; artifact: { name: string; value: unknown }; failed: boolean; durationMs: number; inputBytes: number; outputBytes: number; loopID?: string; iteration?: number; forEachID?: string; itemIndex?: number }
+  | { type: "tool.failed"; workflowID: string; toolID: string; error: WorkflowError; durationMs?: number; inputBytes?: number; outputBytes?: number; loopID?: string; iteration?: number; forEachID?: string; itemIndex?: number }
+  | { type: "tool.skipped"; workflowID: string; toolID: string; loopID?: string; iteration?: number; forEachID?: string; itemIndex?: number }
   | { type: "verify.started"; workflowID: string; verifyID: string; findings: number; mode: "verify" | "refute"; loopID?: string; iteration?: number; parallelID?: string; forEachID?: string; itemIndex?: number }
   | { type: "verify.finding.completed"; workflowID: string; verifyID: string; index: number; verdict: "confirmed" | "refuted"; model?: RunUsage["model"]; usage?: RunUsage; loopID?: string; iteration?: number; parallelID?: string; forEachID?: string; itemIndex?: number }
   | { type: "verify.completed"; workflowID: string; verifyID: string; artifact: { name: string; value: VerifyResult }; loopID?: string; iteration?: number; parallelID?: string; forEachID?: string; itemIndex?: number }

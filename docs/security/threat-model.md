@@ -554,6 +554,12 @@ operation, authorization decision and byte counts, never the token or request or
 response bodies. The effective restriction is the GitHub token's own repository
 and permission scope.
 
+A workflow `tool` step calls the same host handler directly, without an agent
+turn. It is still trusted host code: the handler's own egress and credential
+scope apply, and the workflow gets the same input/output/time bounds. The tool
+must opt in with `workflow` (default true); a handler that needs an agent or
+session context should set `workflow: false`.
+
 **Today:** accepted. Treat a brokered tool as trusted host code that intentionally
 extends the agent's reach. Give it the narrowest possible credentials and its own
 host-side allowlist, treat its output as untrusted prompt input, and prefer a

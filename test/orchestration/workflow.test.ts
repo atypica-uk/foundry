@@ -28,6 +28,19 @@ const command = (id: string, produces: string, extra: Record<string, unknown> = 
   ...extra,
 });
 
+const toolNode = (
+  id: string,
+  tool: string,
+  produces: string,
+  extra: Record<string, unknown> = {},
+) => ({
+  type: "tool" as const,
+  id,
+  tool,
+  produces: { name: produces },
+  ...extra,
+});
+
 const verify = (
   id: string,
   findings: VerifyDescriptor["findings"],
@@ -651,6 +664,73 @@ describe("defineWorkflow commands", () => {
   });
 });
 
+describe("defineWorkflow tool nodes", () => {
+  it("accepts a tool node at the top level, in a loop and in a forEach", () => {
+    expect(() =>
+      defineWorkflow({
+        id: "tools",
+        steps: [
+          step("list-step", "agent-a", "list"),
+          toolNode("top", "lookup", "one"),
+          {
+            type: "loop",
+            id: "loop",
+            until: () => true,
+            maxIterations: 1,
+            steps: [toolNode("in-loop", "lookup", "two")],
+          },
+          {
+            type: "forEach",
+            id: "items",
+            items: "list",
+            produces: { name: "all" },
+            steps: [toolNode("in-item", "lookup", "three")],
+          },
+        ],
+      }),
+    ).not.toThrow();
+  });
+
+  it("rejects a tool node in a parallel group", () => {
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "parallel-tool",
+        steps: [
+          {
+            type: "parallel",
+            id: "group",
+            steps: [toolNode("a", "lookup", "one") as never],
+          },
+        ],
+      }),
+    );
+  });
+
+  it("rejects missing fields, repair, unknown keys and reserved artifacts", () => {
+    for (const node of [
+      toolNode("a", "", "one"),
+      toolNode("a", "lookup", ""),
+      toolNode("a", "lookup", "one", { produces: { name: "one", repair: 1 } }),
+      toolNode("a", "lookup", "one", { unknown: true }),
+      toolNode("a", "lookup", "one", { failOnError: "yes" }),
+      toolNode("a", "lookup", "one", { when: "yes" }),
+      toolNode("a", "lookup", "one", { retry: { attempts: 0 } }),
+    ]) {
+      expectInvalid(() => defineWorkflow({ id: "bad-tool", steps: [node as never] }));
+    }
+
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "reserved-tool",
+        steps: [
+          repoStep("capture", "agent-a", "out", "all"),
+          toolNode("a", "lookup", "capture.repo"),
+        ],
+      }),
+    );
+  });
+});
+
 describe("defineWorkflow verify nodes", () => {
   it("accepts a verify node at the top level and inside a loop", () => {
     const top = { id: "w", steps: [step("review", "r", "review"), verify("check", "review", "verified")] };
@@ -1004,6 +1084,41 @@ describe("defineWorkflow verify nodes", () => {
         defineWorkflow({ id: "bad-node-policy", steps: [node as never] }),
       );
     }
+  });
+
+  it("accepts declared workflow inputs and rejects duplicate or produced collisions", () => {
+    expect(() =>
+      defineWorkflow({
+        id: "inputs",
+        inputs: ["pr", "policy"],
+        steps: [{ ...step("a", "agent-a", "out", ["pr", "policy"]) }],
+        output: "out",
+      }),
+    ).not.toThrow();
+
+    for (const inputs of [
+      ["pr", "pr"],
+      [""],
+      ["out"],
+      [1],
+      "pr",
+    ]) {
+      expectInvalid(() =>
+        defineWorkflow({
+          id: "bad-inputs",
+          inputs: inputs as never,
+          steps: [step("a", "agent-a", "out", ["pr"])],
+        }),
+      );
+    }
+
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "reserved-input",
+        inputs: ["a.repo"],
+        steps: [repoStep("a", "agent-a", "out", "all")],
+      }),
+    );
   });
 
   it("accepts a step model tier or named set and rejects an explicit model", () => {

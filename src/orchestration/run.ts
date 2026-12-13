@@ -1,6 +1,6 @@
 import { parseArtifact } from "./artifacts";
 import { WorkflowError } from "./errors";
-import { isFoundryError, normalizeError } from "../runtime/errors";
+import { FoundryError, isFoundryError, normalizeError } from "../runtime/errors";
 import type {
   WorkflowEvent,
   WorkflowInput,
@@ -18,6 +18,7 @@ import {
   type ParallelDescriptor,
   type ParallelStep,
   type StepDescriptor,
+  type ToolStepDescriptor,
   type VerifyDescriptor,
   type WorkflowContext,
   type WorkflowDescriptor,
@@ -55,6 +56,16 @@ import {
   type RunSystemInstruction,
 } from "../runtime/system";
 import {
+  BROKER_DEFAULT_MAX_INPUT_BYTES,
+  BROKER_DEFAULT_MAX_OUTPUT_BYTES,
+  BROKER_DEFAULT_TIMEOUT_MS,
+  BROKER_MAX_TIMEOUT_MS,
+  MAX_BROKER_INPUT_BYTES,
+  MAX_BROKER_OUTPUT_BYTES,
+} from "../plugins/limits";
+import type { ToolResult } from "../descriptors/tool";
+import {
+  brokeredTool,
   dispatchSink,
   knownBrokeredTools,
   withSinkContext,
@@ -69,6 +80,7 @@ interface StepTag {
 }
 
 interface StepContext extends StepTag {
+  runID: string;
   used: RunUsage;
   workflowStart: number;
   budget?: Budget;
@@ -140,6 +152,10 @@ function isCommand(node: WorkflowNode): node is CommandDescriptor {
   return (node as CommandDescriptor).type === "command";
 }
 
+function isTool(node: WorkflowNode): node is ToolStepDescriptor {
+  return (node as ToolStepDescriptor).type === "tool";
+}
+
 function isVerify(node: WorkflowNode): node is VerifyDescriptor {
   return (node as VerifyDescriptor).type === "verify";
 }
@@ -153,6 +169,36 @@ function hasCommandNode(workflow: WorkflowDescriptor): boolean {
       return false;
     });
   return visit(workflow.steps);
+}
+
+function validateWorkflowTools(foundry: Foundry, workflow: WorkflowDescriptor): void {
+  const visit = (nodes: readonly WorkflowNode[]): void => {
+    for (const node of nodes) {
+      if (isLoop(node) || isForEach(node)) {
+        visit(node.steps as WorkflowNode[]);
+        continue;
+      }
+      if (isParallel(node)) {
+        visit(node.steps as WorkflowNode[]);
+        continue;
+      }
+      if (!isTool(node)) continue;
+      const tool = brokeredTool(foundry, node.tool);
+      if (tool === undefined) {
+        throw new FoundryError({
+          code: "INVALID_DESCRIPTOR",
+          message: `Workflow "${workflow.id}" tool "${node.id}" references unconfigured tool "${node.tool}"`,
+        });
+      }
+      if (tool.workflow === false) {
+        throw new FoundryError({
+          code: "INVALID_DESCRIPTOR",
+          message: `Workflow "${workflow.id}" tool "${node.id}" cannot use "${node.tool}" from a workflow step`,
+        });
+      }
+    }
+  };
+  visit(workflow.steps);
 }
 
 function tagFieldsOf(context: StepTag): StepTag {
@@ -181,9 +227,17 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function byteLength(value: string): number {
+  return Buffer.byteLength(value, "utf8");
+}
+
 function lastProducedName(workflow: WorkflowDescriptor): string {
   const last = workflow.steps[workflow.steps.length - 1];
-  if (isCommand(last) || isForEach(last)) return last.produces.name;
+  if (isCommand(last) || isTool(last) || isForEach(last)) return last.produces.name;
   if (isLoop(last) || isParallel(last)) return last.steps[last.steps.length - 1].produces.name;
   return last.produces.name;
 }
@@ -196,6 +250,40 @@ function resolveOutput(workflow: WorkflowDescriptor, artifacts: Record<string, u
     return out;
   }
   return artifacts[workflow.output];
+}
+
+function seedWorkflowArtifacts(
+  workflow: WorkflowDescriptor,
+  input: WorkflowInput,
+  artifacts: Record<string, unknown>,
+): void {
+  const declared = workflow.inputs ?? [];
+  const provided = input.artifacts;
+  if (provided !== undefined) {
+    if (typeof provided !== "object" || provided === null || Array.isArray(provided)) {
+      throw new FoundryError({
+        code: "INVALID_DESCRIPTOR",
+        message: `Workflow "${workflow.id}" artifacts must be an object`,
+      });
+    }
+  }
+  for (const name of declared) {
+    if (provided === undefined || !Object.hasOwn(provided, name)) {
+      throw new FoundryError({
+        code: "INVALID_DESCRIPTOR",
+        message: `Workflow "${workflow.id}" is missing input artifact "${name}"`,
+      });
+    }
+    artifacts[name] = provided[name];
+  }
+  for (const name of Object.keys(provided ?? {})) {
+    if (!declared.includes(name)) {
+      throw new FoundryError({
+        code: "INVALID_DESCRIPTOR",
+        message: `Workflow "${workflow.id}" received undeclared input artifact "${name}"`,
+      });
+    }
+  }
 }
 
 interface CapabilityNode {
@@ -323,10 +411,11 @@ function addStepUsage(total: RunUsage, result: StepResult): RunUsage {
   return result.usage === undefined ? total : addRunUsage(total, result.usage);
 }
 
-type AtomicNode = StepDescriptor | CommandDescriptor | VerifyDescriptor;
+type AtomicNode = StepDescriptor | CommandDescriptor | ToolStepDescriptor | VerifyDescriptor;
 
 function nodeTypeOf(node: AtomicNode): WorkflowNodeType {
   if (isCommand(node)) return "command";
+  if (isTool(node)) return "tool";
   if (isVerify(node)) return "verify";
   return "step";
 }
@@ -399,6 +488,15 @@ function nodeFailureEvent(
       ...tagFields,
     };
   }
+  if (isTool(node)) {
+    return {
+      type: "tool.failed",
+      workflowID: workflow.id,
+      toolID: node.id,
+      error,
+      ...tagFields,
+    };
+  }
   if (isVerify(node)) {
     return {
       type: "verify.failed",
@@ -461,9 +559,11 @@ async function* executeNode(
           };
     const generator = isCommand(node)
       ? executeCommand(foundry, workflow, node, input, artifacts, attemptContext)
-      : isVerify(node)
-        ? executeVerify(foundry, workflow, node, input, artifacts, attemptContext)
-        : executeStep(foundry, workflow, node, input, artifacts, attemptContext);
+      : isTool(node)
+        ? executeTool(foundry, workflow, node, input, artifacts, attemptContext)
+        : isVerify(node)
+          ? executeVerify(foundry, workflow, node, input, artifacts, attemptContext)
+          : executeStep(foundry, workflow, node, input, artifacts, attemptContext);
 
     let result: StepResult;
     try {
@@ -880,6 +980,249 @@ async function* executeCommand(
     commandID: command.id,
     artifact: { name: command.produces.name, value: result },
     failed,
+    ...tagFields,
+  };
+  return { outcome: "completed" };
+}
+
+async function* executeTool(
+  foundry: Foundry,
+  workflow: WorkflowDescriptor,
+  node: ToolStepDescriptor,
+  input: WorkflowInput,
+  artifacts: Record<string, unknown>,
+  context: StepContext,
+): AsyncGenerator<WorkflowEvent, StepResult> {
+  const tagFields = tagFieldsOf(context);
+  const readContext = { ...artifacts };
+
+  if (node.when && !node.when({ input, artifacts: readContext, ...itemFields(context) })) {
+    yield { type: "tool.skipped", workflowID: workflow.id, toolID: node.id, ...tagFields };
+    return { outcome: "skipped" };
+  }
+
+  const tool = brokeredTool(foundry, node.tool);
+  if (tool === undefined) {
+    const error = new WorkflowError({
+      code: "INVALID_DESCRIPTOR",
+      message: `Workflow "${workflow.id}" tool "${node.id}" references unconfigured tool "${node.tool}"`,
+      stepID: node.id,
+    });
+    yield { type: "tool.failed", workflowID: workflow.id, toolID: node.id, error, ...tagFields };
+    return { outcome: "failed", error };
+  }
+
+  yield {
+    type: "tool.started",
+    workflowID: workflow.id,
+    toolID: node.id,
+    tool: node.tool,
+    ...tagFields,
+  };
+
+  const startedAt = Date.now();
+  const toolInput = node.input ?? {};
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(toolInput);
+  } catch (error) {
+    const failure = new WorkflowError({
+      code: "RUN_FAILED",
+      message: `Workflow "${workflow.id}" tool "${node.id}" input is not serializable`,
+      cause: error,
+      stepID: node.id,
+    });
+    yield {
+      type: "tool.failed",
+      workflowID: workflow.id,
+      toolID: node.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure };
+  }
+  if (serialized === undefined) {
+    const failure = new WorkflowError({
+      code: "RUN_FAILED",
+      message: `Workflow "${workflow.id}" tool "${node.id}" input is not serializable`,
+      stepID: node.id,
+    });
+    yield {
+      type: "tool.failed",
+      workflowID: workflow.id,
+      toolID: node.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure };
+  }
+
+  const maxInputBytes = Math.min(
+    tool.maxInputBytes ?? BROKER_DEFAULT_MAX_INPUT_BYTES,
+    MAX_BROKER_INPUT_BYTES,
+  );
+  const inputBytes = byteLength(serialized);
+  if (inputBytes > maxInputBytes) {
+    const failure = new WorkflowError({
+      code: "RUN_FAILED",
+      message: `Workflow "${workflow.id}" tool "${node.id}" input exceeds ${maxInputBytes} bytes`,
+      stepID: node.id,
+    });
+    yield {
+      type: "tool.failed",
+      workflowID: workflow.id,
+      toolID: node.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure };
+  }
+
+  const timeoutMs = Math.min(
+    tool.timeoutMs ?? BROKER_DEFAULT_TIMEOUT_MS,
+    BROKER_MAX_TIMEOUT_MS,
+  );
+  const maxOutputBytes = Math.min(
+    tool.maxOutputBytes ?? BROKER_DEFAULT_MAX_OUTPUT_BYTES,
+    MAX_BROKER_OUTPUT_BYTES,
+  );
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const onAbort = (): void => controller.abort();
+  if (input.signal?.aborted) controller.abort();
+  else input.signal?.addEventListener("abort", onAbort, { once: true });
+
+  let result: ToolResult;
+  try {
+    result = await tool.execute(toolInput, {
+      signal: controller.signal,
+      runID: context.runID,
+      sessionID: context.runID,
+      agentID: "workflow",
+      callID: newID("tool"),
+      progress: () => undefined,
+    });
+  } catch (error) {
+    if (input.signal?.aborted && !timedOut) return { outcome: "aborted" };
+    const failure = new WorkflowError({
+      code: "RUN_FAILED",
+      message: timedOut
+        ? `Workflow "${workflow.id}" tool "${node.id}" timed out after ${timeoutMs}ms`
+        : `Workflow "${workflow.id}" tool "${node.id}" failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+      cause: error,
+      stepID: node.id,
+    });
+    yield {
+      type: "tool.failed",
+      workflowID: workflow.id,
+      toolID: node.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure };
+  } finally {
+    clearTimeout(timer);
+    input.signal?.removeEventListener("abort", onAbort);
+  }
+
+  if (timedOut) {
+    const failure = new WorkflowError({
+      code: "RUN_FAILED",
+      message: `Workflow "${workflow.id}" tool "${node.id}" timed out after ${timeoutMs}ms`,
+      stepID: node.id,
+    });
+    yield {
+      type: "tool.failed",
+      workflowID: workflow.id,
+      toolID: node.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure };
+  }
+  if (!isRecord(result) || typeof result.content !== "string") {
+    const failure = new WorkflowError({
+      code: "RUN_FAILED",
+      message: `Workflow "${workflow.id}" tool "${node.id}" returned an invalid result`,
+      stepID: node.id,
+    });
+    yield {
+      type: "tool.failed",
+      workflowID: workflow.id,
+      toolID: node.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure };
+  }
+  const outputBytes = byteLength(result.content);
+  if (outputBytes > maxOutputBytes) {
+    const failure = new WorkflowError({
+      code: "RUN_FAILED",
+      message: `Workflow "${workflow.id}" tool "${node.id}" output exceeds ${maxOutputBytes} bytes`,
+      stepID: node.id,
+    });
+    yield {
+      type: "tool.failed",
+      workflowID: workflow.id,
+      toolID: node.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure };
+  }
+
+  const failed = result.isError === true;
+  if (failed && node.failOnError !== false) {
+    const failure = new WorkflowError({
+      code: "RUN_FAILED",
+      message: `Workflow "${workflow.id}" tool "${node.id}" returned an error`,
+      details: { tool: node.tool },
+      stepID: node.id,
+    });
+    yield {
+      type: "tool.failed",
+      workflowID: workflow.id,
+      toolID: node.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure };
+  }
+
+  const parsed = parseArtifact(node.produces, result.content);
+  if (!parsed.ok) {
+    const failure = new WorkflowError({
+      code: "ARTIFACT_VALIDATION_FAILED",
+      message: parsed.message,
+      stepID: node.id,
+    });
+    yield {
+      type: "tool.failed",
+      workflowID: workflow.id,
+      toolID: node.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure };
+  }
+
+  artifacts[node.produces.name] = parsed.value;
+  yield {
+    type: "tool.completed",
+    workflowID: workflow.id,
+    toolID: node.id,
+    artifact: { name: node.produces.name, value: parsed.value },
+    failed,
+    durationMs: Date.now() - startedAt,
+    inputBytes,
+    outputBytes,
     ...tagFields,
   };
   return { outcome: "completed" };
@@ -1502,11 +1845,13 @@ async function runBranch(
   parallelID: string,
   used: RunUsage,
   workflowStart: number,
+  runID: string,
   failures: WorkflowNodeFailure[],
   budget?: Budget,
 ): Promise<StepResult> {
   const context: StepContext = {
     parallelID,
+    runID,
     used,
     workflowStart,
     failures,
@@ -1580,6 +1925,7 @@ async function* streamWorkflowInternal(
   input: WorkflowInput,
 ): AsyncIterable<WorkflowEvent> {
   workflow = defineWorkflow(workflow);
+  validateWorkflowTools(foundry, workflow);
   if (input.budget !== undefined) {
     input = { ...input, budget: validateBudget(input.budget) };
   }
@@ -1595,6 +1941,7 @@ async function* streamWorkflowInternal(
   const loops: Record<string, { iterations: number; converged: boolean }> = {};
   const failures: WorkflowNodeFailure[] = [];
   let workflowUsage = emptyRunUsage();
+  seedWorkflowArtifacts(workflow, input, artifacts);
 
   yield { type: "workflow.started", workflowID: workflow.id, runID };
 
@@ -1606,7 +1953,7 @@ async function* streamWorkflowInternal(
         node,
         input,
         artifacts,
-        { used: workflowUsage, workflowStart, failures },
+        { runID, used: workflowUsage, workflowStart, failures },
         loops,
       );
       workflowUsage = addStepUsage(workflowUsage, result);
@@ -1645,7 +1992,7 @@ async function* streamWorkflowInternal(
         node,
         input,
         artifacts,
-        { used: workflowUsage, workflowStart, failures },
+        { runID, used: workflowUsage, workflowStart, failures },
         loops,
       );
       workflowUsage = addStepUsage(workflowUsage, result);
@@ -1718,6 +2065,7 @@ async function* streamWorkflowInternal(
           node.id,
           used,
           workflowStart,
+          runID,
           failures,
           branchBudget,
         ),
@@ -1784,7 +2132,7 @@ async function* streamWorkflowInternal(
       node,
       input,
       artifacts,
-      { used: workflowUsage, workflowStart, failures },
+      { runID, used: workflowUsage, workflowStart, failures },
     );
     if (stepResult.outcome === "failed") {
       workflowUsage = addStepUsage(workflowUsage, stepResult);

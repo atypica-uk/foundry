@@ -6,6 +6,6 @@
 
 # Type Alias: LoopStep
 
-> **LoopStep** = [`StepDescriptor`](../interfaces/StepDescriptor.md) \| [`CommandDescriptor`](../interfaces/CommandDescriptor.md) \| [`VerifyDescriptor`](../interfaces/VerifyDescriptor.md)
+> **LoopStep** = [`StepDescriptor`](../interfaces/StepDescriptor.md) \| [`CommandDescriptor`](../interfaces/CommandDescriptor.md) \| [`ToolStepDescriptor`](../interfaces/ToolStepDescriptor.md) \| [`VerifyDescriptor`](../interfaces/VerifyDescriptor.md)
 
-A step inside a loop: an agent step, a command node or a verify node.
+A step inside a loop: an agent step, a command, a tool or a verify node.
