@@ -2,6 +2,13 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.15](https://github.com/atypica-uk/foundry/compare/v0.2.14...v0.2.15) (2026-12-13)
+
+
+### Features
+
+* allow bounded nested control flow ([#211](https://github.com/atypica-uk/foundry/issues/211)) ([d7608d9](https://github.com/atypica-uk/foundry/commit/d7608d935ce6193c66aa52689e4269ca52914de1))
+
 ## [0.2.14](https://github.com/atypica-uk/foundry/compare/v0.2.13...v0.2.14) (2026-12-13)
 
 
