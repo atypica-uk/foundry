@@ -2,6 +2,13 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.13](https://github.com/atypica-uk/foundry/compare/v0.2.12...v0.2.13) (2026-12-13)
+
+
+### Features
+
+* add provider adapter package and settings ([#207](https://github.com/atypica-uk/foundry/issues/207)) ([9a7cfd5](https://github.com/atypica-uk/foundry/commit/9a7cfd5065644f118d2b05c691cc31e791868f2a))
+
 ## [0.2.12](https://github.com/atypica-uk/foundry/compare/v0.2.11...v0.2.12) (2026-12-13)
 
 

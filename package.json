@@ -1,6 +1,6 @@
 {
   "name": "@atypica/foundry",
-  "version": "0.2.12",
+  "version": "0.2.13",
   "description": "Fundamental primitives for defining and running LLM agents on the OpenCode SDK",
   "author": "Luke Smith",
   "type": "module",
