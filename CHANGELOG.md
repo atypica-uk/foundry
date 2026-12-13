@@ -2,6 +2,13 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.12](https://github.com/atypica-uk/foundry/compare/v0.2.11...v0.2.12) (2026-12-13)
+
+
+### Features
+
+* add workflow inputs and host tool steps ([#205](https://github.com/atypica-uk/foundry/issues/205)) ([c8298ae](https://github.com/atypica-uk/foundry/commit/c8298ae139243d9a6118ec807d9b08c877b6a08d))
+
 ## [0.2.11](https://github.com/atypica-uk/foundry/compare/v0.2.10...v0.2.11) (2026-12-13)
 
 
