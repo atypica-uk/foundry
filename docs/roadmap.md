@@ -34,11 +34,9 @@ Nothing specced — pick the next item from `Later`.
 | F5 | Run persistence, resumability and a workflow registry | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec); [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | — | L |
 | F7 | Declarative workflow authoring | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | — | L |
 | F8 | Pluggable artifact stores | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | H9 | M |
-| F27 | Workflow per-step model selection: a `StepDescriptor.model` ref resolved through the policy, with tier fallback, variants and isolated validation. [#197](https://github.com/atypica-uk/foundry/issues/197) | [Assay](https://github.com/atypica-uk/assay) integration; [workflows guide](guide/workflows.md#retries-and-tolerated-failures) | F26 | M |
 | F28 | Workflow initial artifacts and host-executed tool steps, so a caller can seed prefetched values and run a brokered tool without an agent turn. [#198](https://github.com/atypica-uk/foundry/issues/198) | [Assay](https://github.com/atypica-uk/assay) integration; F24 | F16 | M |
 | F29 | Provider routes can declare an OpenCode adapter package and bounded provider options (for example an OpenAI-compatible package and `includeUsage`). [#199](https://github.com/atypica-uk/foundry/issues/199) | [Assay](https://github.com/atypica-uk/assay) integration; F26 | F16 | M |
 | F30 | Isolated generated config supports skill directories and a trusted, opt-in extra-plugin extension point. [#200](https://github.com/atypica-uk/foundry/issues/200) | [Assay](https://github.com/atypica-uk/assay) integration; F25 | F16 | M |
-| F31 | Named model sets: reusable, ordered task-specific fallback chains (`find`, `verify`, `classify`, ...) referenced by agents, runs and steps. [#202](https://github.com/atypica-uk/foundry/issues/202) | [Assay](https://github.com/atypica-uk/assay) integration; F27 | F26 | M |
 | S1 | Evals | [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | F1 | L |
 | S2 | CLI and bin (interfaces layer) | [progress-output design §2](superpowers/specs/2026-11-29-foundry-progress-output-design.md#2-scope); [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | F2 | L |
 | S3 | Docs site phase 2: hosted, search, versioning | [docs design §2](superpowers/specs/2026-11-29-foundry-docs-design.md#2-scope) | — | M |
@@ -118,6 +116,17 @@ Nothing specced — pick the next item from `Later`.
   includes failed attempts, and `WorkflowResult.failures` records tolerated
   nodes. Shipped in 0.2.10
   ([spec](superpowers/specs/2026-12-13-workflow-policies.md)).
+- F31: Named model sets. `modelSets` defines reusable, ordered, cross-provider
+  fallback chains (`find`, `verify`, `classify`, ...); `ModelRef` accepts
+  `{ set }`, and agents, runs, verify nodes and steps can reference one. Sets
+  are validated, collected into the isolated manifest and startup check, and
+  can mix providers and variants. Shipped in 0.2.11
+  ([spec](superpowers/specs/2026-12-13-named-model-sets.md);
+  [#202](https://github.com/atypica-uk/foundry/issues/202)).
+- F27: Per-step model selection. `StepDescriptor.model` selects a tier or named
+  set for one workflow step, overriding the agent model; explicit step models
+  use a one-item set so the isolated manifest stays complete. Shipped in 0.2.11
+  ([#197](https://github.com/atypica-uk/foundry/issues/197)).
 - R5: Isolated image registry. `@atypica/foundry@0.2.6` pins
   `ghcr.io/atypica-uk/foundry-isolated@sha256:398b2bb2069c0706096fcfec72cd3270bc3d9d833537012392265035a3393125`.
   The release workflow builds multi-arch `linux/amd64`/`linux/arm64` images with
