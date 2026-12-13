@@ -9,10 +9,12 @@ import type { Foundry } from "../../src/runtime/foundry";
 import { createSinkDispatcher } from "../../src/plugins/dispatcher";
 import type { SinkEvent } from "../../src/plugins/contract";
 import {
+  BROKERED_TOOL_LOOKUP,
   BROKERED_TOOL_NAMES,
   SINK_DISPATCH,
   readSinkContext,
 } from "../../src/plugins/sinkContext";
+import type { BrokeredTool } from "../../src/plugins/contract";
 import type { FoundryEvent, RunInput, RunResult, RunUsage } from "../../src/runtime/events";
 import type { CapabilitySet } from "../../src/runtime/capabilities";
 import type { RepoState } from "../../src/runtime/repoState";
@@ -148,6 +150,7 @@ interface FakeFoundryOptions {
   run?: (agent: string, input: RunInput, call: number) => Promise<RunResult>;
   sink?: (event: SinkEvent) => void;
   brokeredToolNames?: readonly string[];
+  brokeredTools?: readonly BrokeredTool[];
 }
 
 function fakeFoundry(
@@ -230,6 +233,14 @@ function fakeFoundry(
       foundry as Foundry & { [BROKERED_TOOL_NAMES]?: readonly string[] }
     )[BROKERED_TOOL_NAMES] = options.brokeredToolNames;
   }
+  if (options.brokeredTools !== undefined) {
+    (
+      foundry as Foundry & {
+        [BROKERED_TOOL_LOOKUP]?: (name: string) => BrokeredTool | undefined;
+      }
+    )[BROKERED_TOOL_LOOKUP] = (name) =>
+      options.brokeredTools!.find((tool) => tool.name === name);
+  }
   return { foundry, prompts, capabilities, captures, budgets, calls, runs, commandCalls, commandCounts };
 }
 
@@ -245,6 +256,16 @@ function commandResult(overrides: Partial<CommandResult> = {}): CommandResult {
     stderr: "",
     truncated: { stdout: false, stderr: false },
     durationMs: 5,
+    ...overrides,
+  };
+}
+
+function brokeredTool(overrides: Partial<BrokeredTool> = {}): BrokeredTool {
+  return {
+    name: "lookup",
+    description: "Look something up.",
+    input: { type: "object" },
+    execute: async () => ({ content: "ok" }),
     ...overrides,
   };
 }
@@ -282,6 +303,51 @@ describe("streamWorkflow", () => {
     expect(result?.status).toBe("completed");
     expect(result?.artifacts).toEqual({ one: "A", two: "B" });
     expect(result?.output).toBe("B");
+  });
+
+  it("seeds declared workflow inputs and exposes them to steps and the result", async () => {
+    const workflow = defineWorkflow({
+      id: "inputs",
+      inputs: ["pr"],
+      steps: [
+        {
+          id: "a",
+          agent: "agent-a",
+          consumes: ["pr"],
+          produces: { name: "out" },
+          prompt: (ctx) => `review ${String(ctx.artifacts.pr)}`,
+        },
+      ],
+    });
+    const { foundry, prompts } = fakeFoundry({ "agent-a": completed("A") });
+
+    const result = await runWorkflow(foundry, workflow, {
+      prompt: "go",
+      artifacts: { pr: "hello" },
+    });
+
+    expect(prompts["agent-a"]).toBe("review hello");
+    expect(result.artifacts).toEqual({ pr: "hello", out: "A" });
+    expect(result.output).toBe("A");
+  });
+
+  it("rejects missing, extra or undeclared workflow inputs before starting", async () => {
+    const workflow = defineWorkflow({
+      id: "inputs",
+      inputs: ["pr"],
+      steps: [{ id: "a", agent: "agent-a", produces: { name: "out" }, prompt: () => "x" }],
+    });
+    const { foundry, calls } = fakeFoundry({ "agent-a": completed("A") });
+
+    for (const artifacts of [undefined, {}, { pr: "x", extra: "y" }]) {
+      await expect(
+        runWorkflow(foundry, workflow, {
+          prompt: "go",
+          ...(artifacts === undefined ? {} : { artifacts }),
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_DESCRIPTOR" });
+    }
+    expect(calls).toHaveLength(0);
   });
 
   it("passes a step model tier or set to the run", async () => {
@@ -4450,6 +4516,222 @@ describe("streamWorkflow verify", () => {
     expect(result?.output).toEqual(aggregate);
     expect(result?.artifacts.verified).toEqual(aggregate);
     expect(result?.usage).toMatchObject({ totalTokens: 2, turns: 2, reported: true });
+  });
+});
+
+describe("workflow tool steps", () => {
+  it("calls a configured brokered tool and stores its content", async () => {
+    const seen: unknown[] = [];
+    const tool = brokeredTool({
+      execute: async (input) => {
+        seen.push(input);
+        return { content: "found it" };
+      },
+    });
+    const workflow = defineWorkflow({
+      id: "tool",
+      steps: [
+        {
+          type: "tool",
+          id: "lookup",
+          tool: "lookup",
+          input: { query: "x" },
+          produces: { name: "found" },
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry({}, { brokeredTools: [tool] });
+    const events: WorkflowEvent[] = [];
+    let result: Extract<WorkflowEvent, { type: "workflow.completed" }>["result"] | undefined;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    expect(seen).toEqual([{ query: "x" }]);
+    expect(result?.artifacts.found).toBe("found it");
+    expect(events.map((event) => event.type)).toContain("tool.started");
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "tool.completed",
+        toolID: "lookup",
+        artifact: { name: "found", value: "found it" },
+        failed: false,
+      }),
+    );
+  });
+
+  it("validates the tool result against produces.schema", async () => {
+    const workflow = defineWorkflow({
+      id: "tool-schema",
+      steps: [
+        {
+          type: "tool",
+          id: "lookup",
+          tool: "lookup",
+          produces: { name: "found", schema: z.object({ answer: z.number() }) },
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry(
+      {},
+      {
+        brokeredTools: [
+          brokeredTool({ execute: async () => ({ content: '{"answer":42}' }) }),
+        ],
+      },
+    );
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(result.artifacts.found).toEqual({ answer: 42 });
+  });
+
+  it("fails on a tool error result unless failOnError is false", async () => {
+    const workflow = defineWorkflow({
+      id: "tool-error",
+      steps: [
+        {
+          type: "tool",
+          id: "lookup",
+          tool: "lookup",
+          produces: { name: "found" },
+        },
+      ],
+    });
+    const failing = brokeredTool({
+      execute: async () => ({ content: "nope", isError: true }),
+    });
+    const { foundry } = fakeFoundry({}, { brokeredTools: [failing] });
+
+    await expect(runWorkflow(foundry, workflow, { prompt: "go" })).rejects.toMatchObject({
+      code: "RUN_FAILED",
+    });
+
+    const tolerated = defineWorkflow({
+      id: "tool-tolerated",
+      steps: [
+        {
+          type: "tool",
+          id: "lookup",
+          tool: "lookup",
+          produces: { name: "found" },
+          failOnError: false,
+        },
+      ],
+    });
+    const res = await runWorkflow(fakeFoundry({}, { brokeredTools: [failing] }).foundry, tolerated, {
+      prompt: "go",
+    });
+    expect(res.artifacts.found).toBe("nope");
+  });
+
+  it("rejects an unconfigured or non-workflow tool before starting", async () => {
+    const unconfigured = defineWorkflow({
+      id: "tool-missing",
+      steps: [
+        { type: "tool", id: "lookup", tool: "missing", produces: { name: "found" } },
+      ],
+    });
+    await expect(
+      runWorkflow(fakeFoundry({}).foundry, unconfigured, { prompt: "go" }),
+    ).rejects.toMatchObject({ code: "INVALID_DESCRIPTOR", message: /unconfigured tool/ });
+
+    const forbidden = defineWorkflow({
+      id: "tool-forbidden",
+      steps: [
+        { type: "tool", id: "lookup", tool: "lookup", produces: { name: "found" } },
+      ],
+    });
+    await expect(
+      runWorkflow(
+        fakeFoundry(
+          {},
+          { brokeredTools: [brokeredTool({ workflow: false })] },
+        ).foundry,
+        forbidden,
+        { prompt: "go" },
+      ),
+    ).rejects.toMatchObject({ code: "INVALID_DESCRIPTOR", message: /workflow step/ });
+  });
+
+  it("enforces tool input and output bounds", async () => {
+    const inputWorkflow = defineWorkflow({
+      id: "tool-input-bound",
+      steps: [
+        {
+          type: "tool",
+          id: "lookup",
+          tool: "lookup",
+          input: { query: "x".repeat(100) },
+          produces: { name: "found" },
+        },
+      ],
+    });
+    await expect(
+      runWorkflow(
+        fakeFoundry({}, { brokeredTools: [brokeredTool({ maxInputBytes: 8 })] }).foundry,
+        inputWorkflow,
+        { prompt: "go" },
+      ),
+    ).rejects.toMatchObject({ code: "RUN_FAILED", message: /input exceeds/ });
+
+    const outputWorkflow = defineWorkflow({
+      id: "tool-output-bound",
+      steps: [
+        { type: "tool", id: "lookup", tool: "lookup", produces: { name: "found" } },
+      ],
+    });
+    await expect(
+      runWorkflow(
+        fakeFoundry(
+          {},
+          {
+            brokeredTools: [
+              brokeredTool({
+                maxOutputBytes: 4,
+                execute: async () => ({ content: "too long" }),
+              }),
+            ],
+          },
+        ).foundry,
+        outputWorkflow,
+        { prompt: "go" },
+      ),
+    ).rejects.toMatchObject({ code: "RUN_FAILED", message: /output exceeds/ });
+  });
+
+  it("retries a failed tool step", async () => {
+    let calls = 0;
+    const workflow = defineWorkflow({
+      id: "tool-retry",
+      steps: [
+        {
+          type: "tool",
+          id: "lookup",
+          tool: "lookup",
+          produces: { name: "found" },
+          retry: { attempts: 2, baseDelayMs: 1, maxDelayMs: 1 },
+        },
+      ],
+    });
+    const tool = brokeredTool({
+      execute: async () => {
+        calls += 1;
+        return calls === 1
+          ? { content: "no", isError: true }
+          : { content: "yes" };
+      },
+    });
+
+    const result = await runWorkflow(
+      fakeFoundry({}, { brokeredTools: [tool] }).foundry,
+      workflow,
+      { prompt: "go" },
+    );
+
+    expect(calls).toBe(2);
+    expect(result.artifacts.found).toBe("yes");
   });
 });
 

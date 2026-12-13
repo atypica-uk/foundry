@@ -22,6 +22,15 @@ A declarative workflow definition.
 
 ***
 
+### inputs?
+
+> `optional` **inputs?**: `string`[]
+
+Initial artifact names supplied in `WorkflowInput.artifacts`. They are
+visible to every step and may not be produced by a node.
+
+***
+
 ### output?
 
 > `optional` **output?**: `string` \| `string`[]

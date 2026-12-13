@@ -6,6 +6,6 @@
 
 # Type Alias: WorkflowNode
 
-> **WorkflowNode** = [`StepDescriptor`](../interfaces/StepDescriptor.md) \| [`LoopDescriptor`](../interfaces/LoopDescriptor.md) \| [`ParallelDescriptor`](../interfaces/ParallelDescriptor.md) \| [`ForEachDescriptor`](../interfaces/ForEachDescriptor.md) \| [`CommandDescriptor`](../interfaces/CommandDescriptor.md) \| [`VerifyDescriptor`](../interfaces/VerifyDescriptor.md)
+> **WorkflowNode** = [`StepDescriptor`](../interfaces/StepDescriptor.md) \| [`LoopDescriptor`](../interfaces/LoopDescriptor.md) \| [`ParallelDescriptor`](../interfaces/ParallelDescriptor.md) \| [`ForEachDescriptor`](../interfaces/ForEachDescriptor.md) \| [`CommandDescriptor`](../interfaces/CommandDescriptor.md) \| [`ToolStepDescriptor`](../interfaces/ToolStepDescriptor.md) \| [`VerifyDescriptor`](../interfaces/VerifyDescriptor.md)
 
-A workflow node: a step, a loop, a parallel group, a forEach, a command or a verify node.
+A workflow node: a step, loop, parallel group, forEach, command, tool or verify node.

@@ -175,6 +175,11 @@ export interface BrokeredTool {
   execute(input: unknown, context: BrokeredToolContext): Promise<ToolResult>;
   /** An optional OpenCode tool namespace. */
   namespace?: string;
+  /**
+   * Whether a workflow `tool` step may call the handler directly. Defaults to
+   * true; set false for a tool that requires an agent/session context.
+   */
+  workflow?: boolean;
   /** A declarative egress policy for auditing and first-party helpers. */
   egress?: { hosts: string[]; methods?: string[] };
   /** The call deadline; default 30_000, hard maximum 300_000. */

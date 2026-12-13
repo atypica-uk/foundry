@@ -25,6 +25,11 @@ export interface WorkflowInput {
   capabilities?: CapabilitySet;
   /** Limits for the whole workflow; step budgets compose narrow-only with the remaining workflow budget. */
   budget?: Budget;
+  /**
+   * Values for the workflow's declared `inputs`. Every declared input must be
+   * present and no extra names are accepted.
+   */
+  artifacts?: Record<string, unknown>;
 }
 
 /**
@@ -127,6 +132,22 @@ export interface CommandDescriptor {
   when?: (ctx: WorkflowContext) => boolean;
 }
 
+/** A host-executed brokered-tool node: calls a configured tool and stores its content. */
+export interface ToolStepDescriptor {
+  type: "tool";
+  id: string;
+  /** The configured brokered tool name. */
+  tool: string;
+  /** The tool input; defaults to an empty object. */
+  input?: unknown;
+  produces: ArtifactSpec;
+  /** When false, an error result is stored and the workflow continues. Defaults true. */
+  failOnError?: boolean;
+  retry?: Partial<RetryConfig>;
+  continueOnError?: boolean;
+  when?: (ctx: WorkflowContext) => boolean;
+}
+
 /** A verify node: runs one read-only verifier per finding and stores the aggregate. */
 export interface VerifyDescriptor {
   type: "verify";
@@ -168,8 +189,12 @@ export interface VerifyDescriptor {
   when?: (ctx: WorkflowContext) => boolean;
 }
 
-/** A step inside a loop: an agent step, a command node or a verify node. */
-export type LoopStep = StepDescriptor | CommandDescriptor | VerifyDescriptor;
+/** A step inside a loop: an agent step, a command, a tool or a verify node. */
+export type LoopStep =
+  | StepDescriptor
+  | CommandDescriptor
+  | ToolStepDescriptor
+  | VerifyDescriptor;
 
 /** A branch inside a parallel group: an agent step or a verify node. */
 export type ParallelStep = StepDescriptor | VerifyDescriptor;
@@ -196,8 +221,13 @@ export interface ParallelDescriptor {
   steps: ParallelStep[];
 }
 
-/** A body node inside a `forEach`: an agent step, command, verify or loop. */
-export type ForEachStep = StepDescriptor | CommandDescriptor | VerifyDescriptor | LoopDescriptor;
+/** A body node inside a `forEach`: an agent step, command, tool, verify or loop. */
+export type ForEachStep =
+  | StepDescriptor
+  | CommandDescriptor
+  | ToolStepDescriptor
+  | VerifyDescriptor
+  | LoopDescriptor;
 
 /** One item's collected result from a `forEach` node. */
 export interface ForEachItemResult {
@@ -222,19 +252,25 @@ export interface ForEachDescriptor {
   budget?: Budget;
 }
 
-/** A workflow node: a step, a loop, a parallel group, a forEach, a command or a verify node. */
+/** A workflow node: a step, loop, parallel group, forEach, command, tool or verify node. */
 export type WorkflowNode =
   | StepDescriptor
   | LoopDescriptor
   | ParallelDescriptor
   | ForEachDescriptor
   | CommandDescriptor
+  | ToolStepDescriptor
   | VerifyDescriptor;
 
 /** A declarative workflow definition. */
 export interface WorkflowDescriptor {
   id: string;
   description?: string;
+  /**
+   * Initial artifact names supplied in `WorkflowInput.artifacts`. They are
+   * visible to every step and may not be produced by a node.
+   */
+  inputs?: string[];
   /** Default retry and continue-on-error policies for atomic nodes. */
   policy?: WorkflowPolicy;
   steps: WorkflowNode[];
@@ -315,6 +351,10 @@ function isCommand(node: WorkflowNode): node is CommandDescriptor {
   return (node as CommandDescriptor).type === "command";
 }
 
+function isTool(node: WorkflowNode): node is ToolStepDescriptor {
+  return (node as ToolStepDescriptor).type === "tool";
+}
+
 function isVerify(node: WorkflowNode): node is VerifyDescriptor {
   return (node as VerifyDescriptor).type === "verify";
 }
@@ -354,6 +394,32 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     }
   };
   collectReserved(workflow.steps);
+
+  const initialArtifacts = new Set<string>();
+  if (workflow.inputs !== undefined) {
+    if (!Array.isArray(workflow.inputs)) {
+      invalid(`Workflow "${workflow.id}" inputs must be an array`);
+    }
+    for (const name of workflow.inputs) {
+      if (typeof name !== "string" || name.length === 0) {
+        invalid(`Workflow "${workflow.id}" input names must be non-empty strings`);
+      }
+      if (initialArtifacts.has(name)) {
+        invalid(`Workflow "${workflow.id}" has duplicate input "${name}"`);
+      }
+      if (reserved.has(name)) {
+        invalid(`Workflow "${workflow.id}" input "${name}" is reserved for repository state`);
+      }
+      initialArtifacts.add(name);
+      known.add(name);
+    }
+  }
+
+  const rejectInitialCollision = (produced: string, owner: string): void => {
+    if (initialArtifacts.has(produced)) {
+      invalid(`${owner} produces artifact "${produced}" which is a workflow input`);
+    }
+  };
 
   const validateStepShape = (step: StepDescriptor): void => {
     if (!step || typeof step !== "object") invalid("Step entry must be an object");
@@ -509,6 +575,53 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     }
   };
 
+  const validateToolShape = (node: ToolStepDescriptor): void => {
+    if (typeof node.id !== "string" || node.id.length === 0) {
+      invalid("Tool node id is required");
+    }
+    if (ids.has(node.id)) invalid(`Duplicate id "${node.id}"`);
+    ids.add(node.id);
+    if (typeof node.tool !== "string" || node.tool.length === 0) {
+      invalid(`Tool "${node.id}" requires a non-empty tool name`);
+    }
+    if (
+      !node.produces ||
+      typeof node.produces.name !== "string" ||
+      node.produces.name.length === 0
+    ) {
+      invalid(`Tool "${node.id}" requires produces.name`);
+    }
+    if (node.produces.repair !== undefined) {
+      invalid(`Tool "${node.id}" cannot use produces.repair`);
+    }
+    if (node.failOnError !== undefined && typeof node.failOnError !== "boolean") {
+      invalid(`Tool "${node.id}" failOnError must be a boolean`);
+    }
+    if (node.when !== undefined && typeof node.when !== "function") {
+      invalid(`Tool "${node.id}" when must be a function`);
+    }
+    validateNodePolicy(node, `Tool "${node.id}"`);
+    const record = node as unknown as Record<string, unknown>;
+    const allowed = new Set([
+      "type",
+      "id",
+      "tool",
+      "input",
+      "produces",
+      "failOnError",
+      "retry",
+      "continueOnError",
+      "when",
+    ]);
+    const unknown = Object.keys(record).filter((key) => !allowed.has(key));
+    if (unknown.length > 0) invalid(`Tool "${node.id}" cannot define ${unknown[0]}`);
+    if (reserved.has(node.produces.name)) {
+      invalid(
+        `Tool "${node.id}" produces artifact "${node.produces.name}" which is reserved for repository state`,
+      );
+    }
+  };
+
   const validateVerifyShape = (verify: VerifyDescriptor, available: Set<string>): void => {
     if (typeof verify.id !== "string" || verify.id.length === 0) {
       invalid("Verify id is required");
@@ -656,7 +769,10 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
         continue;
       }
       let produced: string;
-      if (isVerify(node)) {
+      if (isTool(node)) {
+        validateToolShape(node);
+        produced = node.produces.name;
+      } else if (isVerify(node)) {
         validateVerifyShape(node, available);
         produced = node.produces.name;
       } else if (isCommand(node)) {
@@ -674,6 +790,10 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
         }
         produced = step.produces.name;
       }
+      rejectInitialCollision(
+        produced,
+        `Workflow "${workflow.id}" node "${(node as { id: string }).id}"`,
+      );
       if (scope.has(produced)) {
         invalid(`Duplicate artifact "${produced}" in the same scope`);
       }
@@ -759,6 +879,7 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
       if (node.produces.repair !== undefined) {
         invalid(`ForEach "${node.id}" cannot use produces.repair`);
       }
+      rejectInitialCollision(node.produces.name, `ForEach "${node.id}"`);
       if (topScope.has(node.produces.name)) {
         invalid(`Duplicate artifact "${node.produces.name}" in the same scope`);
       }
@@ -840,11 +961,15 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
         ) {
           invalid(`Parallel "${node.id}" must not contain nested nodes`);
         }
-        if (isCommand(branch as unknown as WorkflowNode)) {
-          invalid(`Parallel "${node.id}" must not contain command nodes`);
+        if (
+          isCommand(branch as unknown as WorkflowNode) ||
+          isTool(branch as unknown as WorkflowNode)
+        ) {
+          invalid(`Parallel "${node.id}" must not contain command or tool nodes`);
         }
         if (isVerify(branch)) {
           validateVerifyShape(branch, known);
+          rejectInitialCollision(branch.produces.name, `Parallel "${node.id}" branch "${branch.id}"`);
           if (groupScope.has(branch.produces.name) || known.has(branch.produces.name)) {
             invalid(`Parallel "${node.id}" branch "${branch.id}" artifact "${branch.produces.name}" is already produced`);
           }
@@ -857,6 +982,7 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
             `Parallel "${node.id}" branch "${branch.id}" cannot capture repository state`,
           );
         }
+        rejectInitialCollision(branch.produces.name, `Parallel "${node.id}" branch "${branch.id}"`);
         if (groupScope.has(branch.produces.name) || known.has(branch.produces.name)) {
           invalid(`Parallel "${node.id}" branch "${branch.id}" artifact "${branch.produces.name}" is already produced`);
         }
@@ -867,8 +993,20 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
       continue;
     }
 
+    if (isTool(node)) {
+      validateToolShape(node);
+      rejectInitialCollision(node.produces.name, `Tool "${node.id}"`);
+      if (topScope.has(node.produces.name)) {
+        invalid(`Duplicate artifact "${node.produces.name}" in the same scope`);
+      }
+      topScope.add(node.produces.name);
+      known.add(node.produces.name);
+      continue;
+    }
+
     if (isVerify(node)) {
       validateVerifyShape(node, known);
+      rejectInitialCollision(node.produces.name, `Verify "${node.id}"`);
       if (topScope.has(node.produces.name)) {
         invalid(`Duplicate artifact "${node.produces.name}" in the same scope`);
       }
@@ -879,6 +1017,7 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
 
     if (isCommand(node)) {
       validateCommandShape(node);
+      rejectInitialCollision(node.produces.name, `Command "${node.id}"`);
       if (topScope.has(node.produces.name)) {
         invalid(`Duplicate artifact "${node.produces.name}" in the same scope`);
       }
@@ -888,6 +1027,7 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     }
 
     validateStepShape(node);
+    rejectInitialCollision(node.produces.name, `Step "${node.id}"`);
     if (topScope.has(node.produces.name)) {
       invalid(`Duplicate artifact "${node.produces.name}" in the same scope`);
     }

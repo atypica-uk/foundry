@@ -3,8 +3,21 @@ import { unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import path from "node:path";
 import type { BrokeredTool, BrokeredToolContext } from "../../plugins/contract";
+import {
+  BROKER_DEFAULT_MAX_INPUT_BYTES,
+  BROKER_DEFAULT_MAX_OUTPUT_BYTES,
+  BROKER_DEFAULT_TIMEOUT_MS,
+  BROKER_MAX_TIMEOUT_MS,
+} from "../../plugins/limits";
 import type { ToolResult } from "../../descriptors/tool";
 import { performServerHandshake } from "./handshake";
+
+export {
+  BROKER_DEFAULT_MAX_INPUT_BYTES,
+  BROKER_DEFAULT_MAX_OUTPUT_BYTES,
+  BROKER_DEFAULT_TIMEOUT_MS,
+  BROKER_MAX_TIMEOUT_MS,
+} from "../../plugins/limits";
 
 /** The broker socket name inside the shared IPC directory. */
 export const BROKER_SOCKET_NAME = "broker.sock";
@@ -23,18 +36,6 @@ export const BROKER_DEFAULT_MAX_INFLIGHT = 8;
 
 /** The hard maximum number of in-flight calls per run. */
 export const BROKER_MAX_INFLIGHT = 32;
-
-/** The default call deadline when a tool does not set one. */
-export const BROKER_DEFAULT_TIMEOUT_MS = 30_000;
-
-/** The hard maximum call deadline. */
-export const BROKER_MAX_TIMEOUT_MS = 300_000;
-
-/** The default input size bound. */
-export const BROKER_DEFAULT_MAX_INPUT_BYTES = 64 * 1024;
-
-/** The default output size bound. */
-export const BROKER_DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024;
 
 const MAX_FRAME_BYTES = 1_048_576 + 64 * 1024;
 const MAX_CALL_ID_LENGTH = 128;

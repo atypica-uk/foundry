@@ -80,6 +80,15 @@ An optional OpenCode tool namespace.
 
 The call deadline; default 30_000, hard maximum 300_000.
 
+***
+
+### workflow?
+
+> `optional` **workflow?**: `boolean`
+
+Whether a workflow `tool` step may call the handler directly. Defaults to
+true; set false for a tool that requires an agent/session context.
+
 ## Methods
 
 ### execute()

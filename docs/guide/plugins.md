@@ -214,7 +214,15 @@ const httpGet = definePlugin({
 - `signal` aborts on caller abort, budget stop, deadline or channel loss. A
   handler that ignores the signal may keep running after the call has failed.
 - `progress(status)` is best-effort; frames can be dropped after the call ends.
-- Calls count in `RunUsage.tools` like any other tool.
+- `workflow` defaults to `true`. A tool that needs an agent/session context can
+  set `workflow: false`; workflows reject it before starting.
+- A workflow can call a configured brokered tool directly with a `tool` node,
+  without an agent turn. The node stores the tool's content as an artifact and
+  is never model-visible. See
+  [Host-executed tool steps](workflows.md#host-executed-tool-steps).
+- Calls count in `RunUsage.tools` like any other tool. A workflow tool step
+  contributes no token, cost or turn usage, but its wall-clock time counts
+  toward the workflow duration.
 - `egress` is a declaration for auditing and first-party helpers. V1 cannot
   enforce it against arbitrary host code: installing a brokered tool grants the
   plugin's own egress policy, not necessarily the declared one. See the

@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { FoundryError, fromZodError } from "../runtime/errors";
 import { BUILTIN_TOOL_NAMES } from "./builtins";
+import {
+  MAX_BROKER_INPUT_BYTES,
+  MAX_BROKER_OUTPUT_BYTES,
+  MAX_BROKER_TIMEOUT_MS,
+} from "./limits";
 import { modelMetadataListSchema } from "./modelMetadata";
 import {
   PLUGIN_API_VERSION,
@@ -14,9 +19,6 @@ const ID_MESSAGE = "must match ^[a-z0-9][a-z0-9._-]*$";
 const PROVIDER_ID_PATTERN = /^[a-zA-Z0-9._-]+$/;
 const TOOL_NAME_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const SCOPES = ["run", "workflow", "executor"] as const;
-const MAX_BROKER_TIMEOUT_MS = 300_000;
-const MAX_BROKER_INPUT_BYTES = 1_048_576;
-const MAX_BROKER_OUTPUT_BYTES = 4_194_304;
 
 function isOAuthShaped(value: string): boolean {
   const trimmed = value.trim();
@@ -168,6 +170,7 @@ const brokeredToolSchema = z.strictObject({
     .string()
     .regex(TOOL_NAME_PATTERN, "namespace must match ^[a-zA-Z0-9_-]+$")
     .optional(),
+  workflow: z.boolean().optional(),
   egress: z
     .strictObject({
       hosts: z

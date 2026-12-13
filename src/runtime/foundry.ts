@@ -8,6 +8,7 @@ import { createSinkDispatcher } from "../plugins/dispatcher";
 import type { ExecutorEvent, SinkEvent } from "../plugins/contract";
 import { resolvePlugins } from "../plugins/resolve";
 import {
+  BROKERED_TOOL_LOOKUP,
   BROKERED_TOOL_NAMES,
   SINK_DISPATCH,
   readSinkContext,
@@ -2181,5 +2182,7 @@ export async function createFoundry(
     },
     [SINK_DISPATCH]: (event: SinkEvent) => sinkDispatcher.emit(event),
     [BROKERED_TOOL_NAMES]: brokeredToolNames,
+    [BROKERED_TOOL_LOOKUP]: (name: string) =>
+      resolvedPlugins.brokeredTools.find((tool) => tool.name === name),
   } as Foundry;
 }

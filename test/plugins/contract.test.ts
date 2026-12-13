@@ -340,6 +340,7 @@ describe("brokered tool validation", () => {
         maxInputBytes: 1_048_576,
         maxOutputBytes: 4_194_304,
       }),
+      tool({ name: "agent-only", workflow: false }),
     ];
     expect(() => definePlugin(pluginWithTools(tools))).not.toThrow();
   });
@@ -374,6 +375,16 @@ describe("brokered tool validation", () => {
           ]),
         ),
       /execute/,
+    );
+  });
+
+  it("rejects a non-boolean workflow flag", () => {
+    expectInvalid(
+      () =>
+        definePlugin(
+          pluginWithTools([tool({ workflow: "yes" as unknown as boolean })]),
+        ),
+      /workflow/,
     );
   });
 
