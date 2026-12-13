@@ -620,6 +620,26 @@ provider fails closed as `MODEL_UNAVAILABLE`; it is never replaced by empty
 limits or pricing. Metadata never contains credentials and does not widen the
 proxy's model-path allowlist.
 
+### T22. Isolated skills and extra plugins
+
+Host skill directories are mounted read-only into the agent container and
+listed in the generated OpenCode config. They must be absolute, existing
+directories outside the workspace; they cannot be agent-writable. The agent
+cannot use its file tools to read them unless the guard's path rules allow it,
+but OpenCode's skill loader reads them directly.
+
+Extra OpenCode plugins are trusted code loaded from a custom image under
+`/opt/foundry/plugins/`. They run with the agent container's privileges and can
+register tools, hooks or request rewriting. Only the explicit `tools` names are
+allowed by the guard and by an agent's tool allowlist; an extra plugin cannot
+widen the proxy, workspace mount or network. A malicious plugin is therefore
+equivalent to a malicious image and must be reviewed and pinned with it. Foundry
+never pulls or mounts an extra plugin from the host.
+
+**Today:** accepted for first-party/custom images. Treat an extra plugin as part
+of the image supply chain; keep skills outside the workspace and review the
+tool-name allowlist.
+
 ## 5. What Foundry does not protect against
 
 - Embedded and client modes provide no filesystem, process, network or

@@ -158,6 +158,8 @@ export function generateOpenCodeConfig(
 
   const plugins = [GUARD_PLUGIN_PATH, GIT_TOOLS_PLUGIN_PATH];
   if ((manifest.brokeredTools?.length ?? 0) > 0) plugins.push(BROKER_PLUGIN_PATH);
+  for (const plugin of resolved.extraPlugins ?? []) plugins.push(plugin.path);
+  const skills = (resolved.skills ?? []).map((skill) => skill.target);
 
   return JSON.stringify(
     {
@@ -165,6 +167,7 @@ export function generateOpenCodeConfig(
       agents,
       mcp: {},
       plugins,
+      ...(skills.length === 0 ? {} : { skills }),
     },
     null,
     2,

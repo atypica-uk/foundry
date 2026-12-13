@@ -391,6 +391,30 @@ describe("generateOpenCodeConfig", () => {
     });
   });
 
+  it("emits mounted skills and trusted extra plugins", () => {
+    const config = JSON.parse(
+      generateOpenCodeConfig(
+        {
+          ...resolved,
+          skills: [
+            { source: "/host/skills/review", target: "/opt/foundry/skills/0" },
+          ],
+          extraPlugins: [
+            { path: "/opt/foundry/plugins/security", tools: ["security_scan"] },
+          ],
+        },
+        buildManifest(policy, agents),
+      ),
+    ) as Record<string, any>;
+
+    expect(config.skills).toEqual(["/opt/foundry/skills/0"]);
+    expect(config.plugins).toEqual([
+      "/opt/foundry/plugins/guard",
+      "/opt/foundry/plugins/git-tools",
+      "/opt/foundry/plugins/security",
+    ]);
+  });
+
   it("emits an agent model variant when the descriptor selects one", () => {
     const variantPolicy = {
       tiers: {

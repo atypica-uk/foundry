@@ -857,6 +857,10 @@ function agentRunArgs(
     `type=bind,source=${resolved.workspace},destination=${CONTAINER_WORKSPACE}${
       resolved.workspaceReadOnly ? ",readonly" : ""
     }`,
+    ...(resolved.skills ?? []).flatMap((skill) => [
+      "--mount",
+      `type=bind,source=${skill.source},destination=${skill.target},readonly`,
+    ]),
     "--mount",
     `type=bind,source=${files.config},destination=/opt/foundry/config/opencode.json,readonly`,
     "--mount",

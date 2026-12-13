@@ -483,6 +483,30 @@ describe("startContainerSet", () => {
     await container.close();
   });
 
+  it("mounts skill directories read-only", async () => {
+    const runner = new RecordingRunner();
+    const resolved = makeResolved({
+      skills: [{ source: "/host/skills/review", target: "/opt/foundry/skills/0" }],
+    });
+    const container = await startContainerSet(
+      resolved,
+      makeManifest(),
+      "{}",
+      options(runner.run),
+    );
+
+    const agent = runner.runCall(resolved.containerName);
+    expect(mountSource(agent.args, "/opt/foundry/skills/0")).toBe(
+      "/host/skills/review",
+    );
+    const mount = valuesAfter(agent.args, "--mount").find((value) =>
+      value.split(",").includes("destination=/opt/foundry/skills/0"),
+    );
+    expect(mount).toContain(",readonly");
+
+    await container.close();
+  });
+
   it("starts the broker and mounts only the token and tool manifest", async () => {
     const runner = new RecordingRunner();
     const resolved = makeResolved({ brokerToken: "broker-token-secret" });

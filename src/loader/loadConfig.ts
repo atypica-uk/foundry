@@ -68,6 +68,8 @@ const RUNTIME_MODE_KEYS: Record<RuntimeOptions["mode"], ReadonlySet<string>> = {
     "labels",
     "proxy",
     "modelMetadata",
+    "skills",
+    "extraPlugins",
   ]),
 };
 

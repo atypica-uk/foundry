@@ -379,6 +379,39 @@ is the broker socket next to the control and proxy sockets.
 
 See the [plugins guide](plugins.md#brokered-tools) for the declaration shape.
 
+### Skills and trusted plugins
+
+A runtime can mount host skill directories read-only and expose them to
+OpenCode:
+
+```ts
+runtime: {
+  mode: "isolated",
+  skills: ["/srv/assay/skills"],
+  extraPlugins: [
+    {
+      path: "/opt/foundry/plugins/security", // must exist in a custom image
+      tools: ["security_scan"],
+    },
+  ],
+}
+```
+
+- Each `skills` path must be an absolute, existing, readable directory outside
+  the workspace. It is mounted read-only at `/opt/foundry/skills/<n>` and added
+  to the generated OpenCode `skills` list. Missing, relative, symlinked or
+  workspace-contained paths fail `createFoundry` with `INVALID_DESCRIPTOR`.
+- `extraPlugins` loads trusted OpenCode plugins from a custom image. Paths must
+  be under `/opt/foundry/plugins/`; the built-in `guard`, `git-tools` and
+  `broker` paths are reserved. The plugin is never pulled or copied.
+- Every tool an extra plugin registers must be listed in its `tools` array and
+  in the agent's `tools` list. The guard allows only those names; an undeclared
+  tool is denied.
+- An extra plugin is trusted code with the agent container's privileges. It is
+  not a credential boundary and cannot loosen the guard, proxy or workspace
+  mount. See the
+  [threat model](../security/threat-model.md#t22-isolated-skills-and-extra-plugins).
+
 ### What isolated mode rejects
 
 Configuration and run inputs that cannot be made safe are rejected rather than

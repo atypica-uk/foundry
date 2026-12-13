@@ -535,6 +535,7 @@ export async function createFoundry(
         agents,
         resolvedPlugins.brokeredTools,
         plan.modelSets,
+        isolated?.extraPlugins?.flatMap((plugin) => plugin.tools) ?? [],
       );
       isolatedDeps = {
         resolved: isolated,

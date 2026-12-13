@@ -90,6 +90,8 @@ export interface GuardBrokeredTool {
 export interface GuardManifest {
   agents?: Record<string, { tools?: { allow?: string[]; deny?: string[] } }>;
   brokeredTools?: GuardBrokeredTool[];
+  /** Tool names provided by trusted extra OpenCode plugins. */
+  extraTools?: string[];
 }
 
 /** Options for building a guard instance. */
@@ -274,8 +276,9 @@ function enforceTool(
 ): void {
   const brokers = brokerLookup(manifest);
   const brokered = brokers.byAlias.get(event.tool);
+  const extraTool = manifest.extraTools?.includes(event.tool) === true;
   enforceAgentAllowlist(event, manifest, brokered);
-  if (brokered === undefined && isToolDenied(event.tool)) {
+  if (brokered === undefined && !extraTool && isToolDenied(event.tool)) {
     throw new GuardViolationError(`tool is denied: ${event.tool}`);
   }
 
@@ -303,7 +306,7 @@ function enforceTool(
     throw new GuardViolationError("shell is denied by the session capabilities");
   }
 
-  if (brokered !== undefined) {
+  if (brokered !== undefined || extraTool) {
     if (event.input === undefined) event.input = {};
     return;
   }
@@ -349,8 +352,10 @@ function enforcePermission(
   if (event.effect === "deny") return;
   const brokers = brokerLookup(manifest);
   const brokered = brokers.byAlias.get(event.action);
+  const extraTool = manifest.extraTools?.includes(event.action) === true;
   if (
     brokered === undefined &&
+    !extraTool &&
     !brokers.namespaces.has(event.action) &&
     isToolDenied(event.action)
   ) {

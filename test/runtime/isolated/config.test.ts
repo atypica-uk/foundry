@@ -767,6 +767,83 @@ describe("resolveIsolatedConfig", () => {
     }
   });
 
+  it("mounts host skill directories read-only and rejects unsafe paths", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    const skillDir = path.join(root, "skills");
+    mkdirSync(skillDir);
+    writeFileSync(path.join(skillDir, "SKILL.md"), "skill");
+
+    const resolved = resolveIsolatedConfig(
+      options({ skills: [skillDir] }),
+      singleProviderPolicy("anthropic"),
+      agents,
+    );
+    expect(resolved.skills).toEqual([
+      { source: skillDir, target: "/opt/foundry/skills/0" },
+    ]);
+
+    const inside = path.join(workspace, "skills");
+    mkdirSync(inside);
+    writeFileSync(path.join(root, "file"), "x");
+    for (const skills of [
+      ["relative/skills"],
+      [path.join(root, "missing")],
+      [path.join(root, "file")],
+      [inside],
+      [root],
+      [],
+      "nope",
+    ]) {
+      expectCode(
+        () =>
+          resolveIsolatedConfig(
+            options({ skills: skills as never }),
+            singleProviderPolicy("anthropic"),
+            agents,
+          ),
+        "INVALID_DESCRIPTOR",
+      );
+    }
+  });
+
+  it("accepts trusted image plugins with tool allowlists and rejects unsafe values", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    const resolved = resolveIsolatedConfig(
+      options({
+        extraPlugins: [
+          { path: "/opt/foundry/plugins/security", tools: ["security_scan"] },
+        ],
+      }),
+      singleProviderPolicy("anthropic"),
+      agents,
+    );
+    expect(resolved.extraPlugins).toEqual([
+      { path: "/opt/foundry/plugins/security", tools: ["security_scan"] },
+    ]);
+
+    for (const extraPlugins of [
+      [{ path: "relative" }],
+      [{ path: "/etc/plugins/x" }],
+      [{ path: "/opt/foundry/plugins/../x" }],
+      [{ path: "/opt/foundry/plugins/guard" }],
+      [{ path: "/opt/foundry/plugins/security", tools: [] }],
+      [{ path: "/opt/foundry/plugins/security", tools: ["bad name"] }],
+      [{ path: "/opt/foundry/plugins/security", tools: ["a", "a"] }],
+      [{ path: "/opt/foundry/plugins/security", unknown: true }],
+      [],
+    ]) {
+      expectCode(
+        () =>
+          resolveIsolatedConfig(
+            options({ extraPlugins: extraPlugins as never }),
+            singleProviderPolicy("anthropic"),
+            agents,
+          ),
+        "INVALID_DESCRIPTOR",
+      );
+    }
+  });
+
   it("accepts extra labels and rejects reserved or malformed labels", () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
     const resolved = resolveIsolatedConfig(

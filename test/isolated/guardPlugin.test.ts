@@ -348,6 +348,61 @@ describe("guard plugin", () => {
   });
 });
 
+describe("guard extra plugin tools", () => {
+  const EXTRA = {
+    agents: {
+      worker: { tools: { allow: ["read", "security_scan"] } },
+      readonly: { tools: { allow: ["read"] } },
+    },
+    extraTools: ["security_scan"],
+  };
+
+  it("allows a declared extra tool and its permission action", async () => {
+    const local = createGuard({
+      workspaceRoot: root,
+      manifest: EXTRA,
+      stateDirectory: stateRoot,
+    });
+    await local.setup(makeContext(session, store));
+
+    const tool = {
+      tool: "security_scan",
+      input: {},
+      agent: "worker",
+      sessionID: BASELINE_SESSION,
+    };
+    await expect(store.tool!(tool)).resolves.toBeUndefined();
+
+    const permission = {
+      action: "security_scan",
+      effect: "allow" as const,
+      resources: ["*"],
+      agent: "worker",
+      sessionID: BASELINE_SESSION,
+    };
+    await store.permission!(permission);
+    expect(permission.effect).toBe("allow");
+  });
+
+  it("denies an extra tool the agent does not declare", async () => {
+    const local = createGuard({
+      workspaceRoot: root,
+      manifest: EXTRA,
+      stateDirectory: stateRoot,
+    });
+    await local.setup(makeContext(session, store));
+
+    await expect(
+      store.tool!({
+        tool: "security_scan",
+        input: {},
+        agent: "readonly",
+        sessionID: BASELINE_SESSION,
+      }),
+    ).rejects.toThrow(GuardViolationError);
+  });
+});
+
 describe("guard brokered tools", () => {
   const BROKERED = {
     agents: {

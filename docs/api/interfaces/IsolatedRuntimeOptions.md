@@ -16,6 +16,24 @@ Options for the credential-free container runtime; the agent has no network and 
 
 ***
 
+### extraPlugins?
+
+> `optional` **extraPlugins?**: `object`[]
+
+Trusted OpenCode plugins already present in a custom image. Paths must be
+under `/opt/foundry/plugins/`; `tools` lists the tool names the guard may
+allow. Opt-in and never pulled.
+
+#### path
+
+> **path**: `string`
+
+#### tools?
+
+> `optional` **tools?**: `string`[]
+
+***
+
 ### image?
 
 > `optional` **image?**: `string`
@@ -77,6 +95,16 @@ must have metadata.
 
 Pull the packaged default image by digest when it is absent. Custom
 `image` values are never pulled. Defaults to true.
+
+***
+
+### skills?
+
+> `optional` **skills?**: `string`[]
+
+Host skill directories mounted read-only into the agent container and
+exposed to OpenCode. Paths must be absolute, existing directories outside
+the workspace.
 
 ***
 
