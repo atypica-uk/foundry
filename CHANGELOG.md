@@ -2,6 +2,13 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.10](https://github.com/atypica-uk/foundry/compare/v0.2.9...v0.2.10) (2026-12-13)
+
+
+### Features
+
+* add workflow retry and continue-on-error policies ([#195](https://github.com/atypica-uk/foundry/issues/195)) ([693c81a](https://github.com/atypica-uk/foundry/commit/693c81a026f3a8bb0b2125f089aee168c0eeb6ca))
+
 ## [0.2.9](https://github.com/atypica-uk/foundry/compare/v0.2.8...v0.2.9) (2026-12-12)
 
 
