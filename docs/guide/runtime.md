@@ -962,9 +962,31 @@ type TierModels = ConcreteModel | ConcreteModel[];
 ```
 
 `defineModelPolicy` accepts either form and rejects an empty array as
-`INVALID_DESCRIPTOR`. `resolveModels(ref, policy)` returns the ordered
+`INVALID_DESCRIPTOR`. `resolveModels(ref, policy, modelSets)` returns the ordered
 `ConcreteModel[]` for an agent's ref (or the default tier); `resolveModel`
 keeps its signature and returns the first candidate.
+
+Named model sets add task-specific fallback chains without borrowing the three
+tiers:
+
+```ts
+const modelSets = defineModelSets({
+  find: [
+    { providerID: "anthropic", modelID: "claude-opus", variant: "default" },
+    { providerID: "kimchi", modelID: "kimi-k3" },
+  ],
+  verify: [{ providerID: "anthropic", modelID: "claude-sonnet" }],
+});
+```
+
+A `ModelRef` is `{ tier }`, `{ set }` or an explicit `{ providerID, modelID,
+variant? }`. A tier or set keeps its ordered fallback list; an explicit ref
+bypasses the policy. Sets are validated at config load: names, non-empty
+entries, duplicate models and variants are rejected, and every model must have
+a route, credential and metadata where the provider requires it. In isolated
+mode every policy and model-set model is in the generated manifest and the
+startup model check, so a per-run `RunInput.model: { set }` can switch to any
+configured set without a container restart.
 
 ```ts
 const modelPolicy = defineModelPolicy({
@@ -984,15 +1006,15 @@ resolveModel({ tier: "balanced" }, modelPolicy);  // { providerID: "anthropic", 
 ```
 
 A run can override its agent's model with `RunInput.model`, using the same
-`ModelRef` rules and policy resolution. A verify node exposes the same override
-as `VerifyDescriptor.model` for every verifier run in the node. The override is
-shape-validated at run time; availability is checked when the session switches
-model, and it is not part of the startup model list check. Tier refs keep their
-fallback list; an explicit `{ providerID, modelID }` bypasses the policy like an
-agent override. An explicit model or policy entry may also set `variant`; the
-variant must be declared in the provider's model metadata for a custom provider.
-In isolated mode the model must already be configured through the policy or an
-agent descriptor, because the container manifest is built at startup.
+`ModelRef` rules and policy resolution, including `{ set }`. A verify node
+exposes the same override as `VerifyDescriptor.model` for every verifier run in
+the node, and a workflow step can select a tier or set with
+`StepDescriptor.model`. The override is shape-validated at run time; an explicit
+model's availability is checked when the session switches model. An explicit
+model or policy entry may also set `variant`; the variant must be declared in
+the provider's model metadata for a custom provider. In isolated mode the model
+must already be configured through the policy, a model set or an agent
+descriptor, because the container manifest is built at startup.
 
 A run can validate structured output with `RunInput.output`:
 

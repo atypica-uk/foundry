@@ -1,5 +1,11 @@
 import type { AgentDescriptor } from "../../descriptors/agent";
-import { resolveModel, type ConcreteModel, type ModelPolicy } from "../../descriptors/model";
+import {
+  resolveModel,
+  resolveModels,
+  type ConcreteModel,
+  type ModelPolicy,
+  type ModelSets,
+} from "../../descriptors/model";
 import {
   normalizePermissionRules,
   permissionAction,
@@ -80,13 +86,22 @@ export function brokeredToolAliases(tool: BrokeredTool): string[] {
   return [...new Set(aliases)];
 }
 
-function modelCandidates(policy: ModelPolicy, agents: readonly AgentDescriptor[]): ConcreteModel[] {
+function modelCandidates(
+  policy: ModelPolicy,
+  agents: readonly AgentDescriptor[],
+  modelSets: ModelSets,
+): ConcreteModel[] {
   const candidates: ConcreteModel[] = [];
   for (const tier of Object.values(policy.tiers)) {
     for (const model of Array.isArray(tier) ? tier : [tier]) candidates.push(model);
   }
+  for (const set of Object.values(modelSets)) {
+    candidates.push(...set);
+  }
   for (const agent of agents) {
-    if (agent.model && "providerID" in agent.model) candidates.push(agent.model);
+    if (agent.model !== undefined) {
+      candidates.push(...resolveModels(agent.model, policy, modelSets));
+    }
   }
   return candidates;
 }
@@ -181,9 +196,10 @@ export function buildManifest(
   policy: ModelPolicy,
   agents: readonly AgentDescriptor[],
   brokeredTools: readonly BrokeredTool[] = [],
+  modelSets: ModelSets = {},
 ): AgentManifest {
   const models: Record<string, string[]> = Object.create(null);
-  for (const model of modelCandidates(policy, agents)) {
+  for (const model of modelCandidates(policy, agents, modelSets)) {
     const list = models[model.providerID] ?? [];
     if (!list.includes(model.modelID)) list.push(model.modelID);
     models[model.providerID] = list;
@@ -200,7 +216,7 @@ export function buildManifest(
       system: agent.system,
       description: agent.description,
       mode: agent.mode ?? "primary",
-      model: resolveModel(agent.model, policy),
+      model: resolveModel(agent.model, policy, modelSets),
       tools,
       permissions: normalizePermissions(agent, tools.allow, brokeredAliases),
     };

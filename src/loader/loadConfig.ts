@@ -3,7 +3,11 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { FoundryConfig, HostCaptureOptions, RuntimeOptions } from "../config/config";
 import { defineAgent } from "../descriptors/agent";
-import { defineModelPolicy, type ModelPolicy } from "../descriptors/model";
+import {
+  defineModelPolicy,
+  defineModelSets,
+  type ModelPolicy,
+} from "../descriptors/model";
 import { defineTool, type ToolDescriptor } from "../descriptors/tool";
 import type { FoundryPlugin } from "../plugins/contract";
 import { resolvePlugins } from "../plugins/resolve";
@@ -31,6 +35,7 @@ export interface LoadFoundryConfigOptions {
 const CONFIG_KEYS = new Set(
   Object.keys({
     modelPolicy: true,
+    modelSets: true,
     agents: true,
     tools: true,
     plugins: true,
@@ -56,10 +61,13 @@ const RUNTIME_MODE_KEYS: Record<RuntimeOptions["mode"], ReadonlySet<string>> = {
   isolated: new Set<keyof Extract<RuntimeOptions, { mode: "isolated" }>>([
     "mode",
     "image",
+    "pull",
     "containerCommand",
+    "ipcRoot",
     "workspace",
     "labels",
     "proxy",
+    "modelMetadata",
   ]),
 };
 
@@ -286,6 +294,15 @@ function validateConfig(value: unknown, path: string): FoundryConfig {
     invalidValue(path, "modelPolicy", error);
   }
 
+  let modelSets: FoundryConfig["modelSets"];
+  if (value.modelSets !== undefined) {
+    try {
+      modelSets = defineModelSets(value.modelSets);
+    } catch (error) {
+      invalidValue(path, "modelSets", error);
+    }
+  }
+
   let agents: FoundryConfig["agents"];
   if (value.agents !== undefined) {
     if (typeof value.agents === "string") {
@@ -354,6 +371,7 @@ function validateConfig(value: unknown, path: string): FoundryConfig {
 
   return {
     modelPolicy,
+    ...(modelSets === undefined ? {} : { modelSets }),
     ...(agents === undefined ? {} : { agents }),
     ...(tools === undefined ? {} : { tools }),
     ...(plugins === undefined ? {} : { plugins }),

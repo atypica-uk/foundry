@@ -42,6 +42,7 @@ interface StepDescriptor {
   system?: RunSystemInstruction | ((ctx: WorkflowContext) => RunSystemInstruction);
   when?: (ctx: WorkflowContext) => boolean;
   budget?: Budget;
+  model?: ModelRef;
   retry?: Partial<RetryConfig>;
   continueOnError?: boolean;
   capture?: RepoCapture[] | "all";
@@ -63,6 +64,10 @@ interface StepDescriptor {
   [Control flow](control-flow.md).
 - `budget` — optional limits for this step's run, composed narrow-only with the
   remaining workflow budget. See [Budgets and usage](#budgets-and-usage).
+- `model` — a `{ tier }` or `{ set }` reference that overrides the agent's model
+  for this step. Use a one-item model set for an explicit provider/model so the
+  isolated manifest and startup check can see it. See
+  [Model tiers and fallback](runtime.md#model-tiers-and-fallback).
 - `retry` — optional workflow-level retry on top of the runtime's own retry and
   model fallback. `attempts` counts the first run; `attempts: 1` disables it.
   See [Retries and tolerated failures](#retries-and-tolerated-failures).

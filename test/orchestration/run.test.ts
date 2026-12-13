@@ -284,6 +284,27 @@ describe("streamWorkflow", () => {
     expect(result?.output).toBe("B");
   });
 
+  it("passes a step model tier or set to the run", async () => {
+    const workflow = defineWorkflow({
+      id: "step-model",
+      steps: [
+        {
+          id: "a",
+          agent: "agent-a",
+          produces: { name: "out" },
+          prompt: () => "x",
+          model: { set: "find" },
+        },
+      ],
+    });
+    const { foundry, calls } = fakeFoundry({ "agent-a": completed("A") });
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(result.output).toBe("A");
+    expect(calls[0]?.input.model).toEqual({ set: "find" });
+  });
+
   it("passes artifact schema repair to runs and uses the validated value", async () => {
     const schema = z.object({ answer: z.string() });
     const workflow = defineWorkflow({

@@ -68,6 +68,16 @@ produces no artifact; guard downstream steps with `when`.
 
 ***
 
+### model?
+
+> `optional` **model?**: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `set`: `string`; \} \| \{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \}
+
+A model tier or named model set for this step, overriding the agent's model.
+Use a one-item model set for a one-off explicit model so the isolated
+manifest and startup model check can see it.
+
+***
+
 ### produces
 
 > **produces**: [`ArtifactSpec`](ArtifactSpec.md)

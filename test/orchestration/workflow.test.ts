@@ -1006,6 +1006,32 @@ describe("defineWorkflow verify nodes", () => {
     }
   });
 
+  it("accepts a step model tier or named set and rejects an explicit model", () => {
+    expect(() =>
+      defineWorkflow({
+        id: "step-model",
+        steps: [
+          { ...step("tier", "agent-a", "one"), model: { tier: "powerful" } },
+          { ...step("set", "agent-a", "two"), model: { set: "find" } },
+        ],
+      }),
+    ).not.toThrow();
+
+    for (const model of [
+      { providerID: "anthropic", modelID: "claude-sonnet-4" },
+      { providerID: "anthropic", modelID: "claude-sonnet-4", variant: "default" },
+      { set: "Bad Name" },
+      { unknown: true },
+    ]) {
+      expectInvalid(() =>
+        defineWorkflow({
+          id: "bad-step-model",
+          steps: [{ ...step("a", "agent-a", "one"), model: model as never }],
+        }),
+      );
+    }
+  });
+
   it("rejects policies on loop, parallel and forEach containers", () => {
     for (const node of [
       {

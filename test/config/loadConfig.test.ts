@@ -275,6 +275,47 @@ describe("loadFoundryConfig", () => {
     });
   });
 
+  it("loads named model sets", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default {
+        modelPolicy: ${policy},
+        modelSets: {
+          find: [
+            { providerID: "anthropic", modelID: "claude-opus", variant: "default" },
+            { providerID: "openrouter", modelID: "big" },
+          ],
+          verify: [{ providerID: "anthropic", modelID: "claude-sonnet" }],
+        },
+      };\n`,
+    );
+
+    const config = await loadFoundryConfig({ cwd: directory });
+
+    expect(config.modelSets).toEqual({
+      find: [
+        { providerID: "anthropic", modelID: "claude-opus", variant: "default" },
+        { providerID: "openrouter", modelID: "big" },
+      ],
+      verify: [{ providerID: "anthropic", modelID: "claude-sonnet" }],
+    });
+  });
+
+  it("wraps invalid model sets with the config path", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default { modelPolicy: ${policy}, modelSets: { find: [] } };\n`,
+    );
+
+    await expect(loadFoundryConfig({ cwd: directory })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining("invalid modelSets"),
+      details: { issues: expect.any(Array) },
+    });
+  });
+
   it("requires a default export", async () => {
     const directory = tempDir();
     writeFileSync(

@@ -42,6 +42,14 @@ The top-level configuration for `createFoundry`.
 
 ***
 
+### modelSets?
+
+> `optional` **modelSets?**: `Record`\<`string`, `object`[]\>
+
+Named, task-specific ordered fallback lists referenced with `{ set: "name" }`.
+
+***
+
 ### plugins?
 
 > `optional` **plugins?**: [`FoundryPlugin`](FoundryPlugin.md)[]

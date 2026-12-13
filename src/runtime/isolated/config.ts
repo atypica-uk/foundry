@@ -7,7 +7,11 @@ import type {
   IsolatedWorkspaceOptions,
 } from "../../config/config";
 import type { AgentDescriptor } from "../../descriptors/agent";
-import type { ModelPolicy } from "../../descriptors/model";
+import {
+  resolveModels,
+  type ModelPolicy,
+  type ModelSets,
+} from "../../descriptors/model";
 import type { ToolDescriptor } from "../../descriptors/tool";
 import type {
   BrokeredTool,
@@ -423,6 +427,7 @@ function credentialFor(
 function collectModels(
   policy: ModelPolicy,
   agents: readonly AgentDescriptor[],
+  modelSets: ModelSets,
 ): Record<string, string[]> {
   const models: Record<string, string[]> = Object.create(null);
   const add = (providerID: string, modelID: string) => {
@@ -433,8 +438,15 @@ function collectModels(
   for (const tier of Object.values(policy.tiers)) {
     for (const model of Array.isArray(tier) ? tier : [tier]) add(model.providerID, model.modelID);
   }
+  for (const set of Object.values(modelSets)) {
+    for (const model of set) add(model.providerID, model.modelID);
+  }
   for (const agent of agents) {
-    if (agent.model && "providerID" in agent.model) add(agent.model.providerID, agent.model.modelID);
+    if (agent.model !== undefined) {
+      for (const model of resolveModels(agent.model, policy, modelSets)) {
+        add(model.providerID, model.modelID);
+      }
+    }
   }
   return models;
 }
@@ -549,6 +561,7 @@ export function resolveIsolatedConfig(
   tools: readonly ToolDescriptor[] = [],
   pluginRoutes: readonly ProviderRoute[] = [],
   brokeredTools: readonly BrokeredTool[] = [],
+  modelSets: ModelSets = {},
 ): ResolvedIsolatedConfig {
   assertOptionsShape(options);
 
@@ -626,7 +639,7 @@ export function resolveIsolatedConfig(
 
   const credentials: Record<string, string | CredentialSource> = Object.create(null);
   const routes: Record<string, ResolvedProviderRoute> = Object.create(null);
-  const models = collectModels(policy, agents);
+  const models = collectModels(policy, agents, modelSets);
 
   for (const providerID of Object.keys(models)) {
     const registry = Object.hasOwn(PROVIDER_REGISTRY, providerID)

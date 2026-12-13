@@ -42,6 +42,28 @@ describe("PHASE1_DENIED_TOOLS", () => {
 });
 
 describe("buildManifest", () => {
+  it("includes named set models and resolves an agent set to its first candidate", () => {
+    const agent = defineAgent({
+      id: "reviewer",
+      description: "d",
+      system: "s",
+      model: { set: "verify" },
+    });
+    const manifest = buildManifest(policy, [agent], [], {
+      verify: [
+        { providerID: "kimchi", modelID: "kimi-k3" },
+        { providerID: "anthropic", modelID: "claude-sonnet-4" },
+      ],
+    });
+
+    expect(manifest.agents.reviewer?.model).toEqual({
+      providerID: "kimchi",
+      modelID: "kimi-k3",
+    });
+    expect(manifest.models.kimchi).toEqual(["kimi-k3"]);
+    expect(manifest.models.anthropic).toContain("claude-sonnet-4");
+  });
+
   it("builds a per-agent entry that denies every tool when none are declared", () => {
     const agent = defineAgent({ id: "architect", description: "d", system: "s" });
     const manifest = buildManifest(policy, [agent]);

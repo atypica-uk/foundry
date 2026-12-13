@@ -88,6 +88,38 @@ describe("createBridgePlugin", () => {
     });
   });
 
+  it("resolves an agent model set to its first candidate", async () => {
+    const agents = [
+      defineAgent({
+        id: "architect",
+        description: "d",
+        system: "S",
+        model: { set: "find" },
+      }),
+    ];
+    const plan = buildBridgePlan(
+      {
+        modelPolicy: policy,
+        modelSets: {
+          find: [
+            { providerID: "kimchi", modelID: "kimi-k3" },
+            { providerID: "anthropic", modelID: "claude-sonnet-4" },
+          ],
+        },
+        agents,
+      },
+      agents,
+    );
+    const { ctx, agents: registered } = fakeContext();
+
+    await createBridgePlugin(plan).setup(ctx);
+
+    expect((registered.architect as { model: unknown }).model).toEqual({
+      providerID: "kimchi",
+      id: "kimi-k3",
+    });
+  });
+
   it("registers custom tools", async () => {
     const scan = defineTool({
       name: "security_scan",
