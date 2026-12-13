@@ -40,6 +40,14 @@ The verifier pool bound; an integer from 1 to 16, default 4.
 
 ***
 
+### continueOnError?
+
+> `optional` **continueOnError?**: `boolean`
+
+Record a failed verify node and continue with the next workflow node.
+
+***
+
 ### findings
 
 > **findings**: `string` \| [`FindingsResolver`](../type-aliases/FindingsResolver.md)
@@ -97,6 +105,15 @@ Builds the scenario for one finding; the framework appends the reply suffix.
 #### Returns
 
 `string`
+
+***
+
+### retry?
+
+> `optional` **retry?**: `Partial`\<[`RetryConfig`](RetryConfig.md)\>
+
+Retry a failed verify node. `attempts` counts the first run; `attempts: 1`
+disables retries. Overrides `workflow.policy.retry`.
 
 ***
 

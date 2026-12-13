@@ -4568,3 +4568,246 @@ describe("plugin workflow sinks", () => {
     expect(result.output).toBe("A");
   });
 });
+
+describe("streamWorkflow node policies", () => {
+  function retryStep(retry: { attempts?: number; baseDelayMs?: number; maxDelayMs?: number }) {
+    return defineWorkflow({
+      id: "retry",
+      steps: [
+        {
+          id: "a",
+          agent: "agent-a",
+          produces: { name: "out" },
+          prompt: () => "x",
+          retry,
+        },
+      ],
+    });
+  }
+
+  it("retries a failed step and accumulates usage across attempts", async () => {
+    const workflow = retryStep({ attempts: 3, baseDelayMs: 1, maxDelayMs: 1 });
+    const { foundry, calls } = fakeFoundry({
+      "agent-a": (call) =>
+        call === 1
+          ? failedWithUsage(usageWith(10, 5))
+          : completedWithUsage("A", usageWith(20, 5)),
+    });
+    const events: WorkflowEvent[] = [];
+    let result: Extract<WorkflowEvent, { type: "workflow.completed" }>["result"] | undefined;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    expect(calls).toHaveLength(2);
+    expect(result?.artifacts.out).toBe("A");
+    expect(result?.usage).toMatchObject({ inputTokens: 30, outputTokens: 10 });
+    expect(events.filter((event) => event.type === "node.retrying")).toEqual([
+      expect.objectContaining({
+        nodeID: "a",
+        nodeType: "step",
+        attempt: 2,
+        delayMs: 1,
+      }),
+    ]);
+  });
+
+  it("fails the workflow after the retry budget is exhausted", async () => {
+    const workflow = retryStep({ attempts: 2, baseDelayMs: 1, maxDelayMs: 1 });
+    const { foundry, calls } = fakeFoundry({
+      "agent-a": () => failedWithUsage(usageWith(5, 5)),
+    });
+
+    await expect(runWorkflow(foundry, workflow, { prompt: "go" })).rejects.toMatchObject({
+      code: "RUN_FAILED",
+    });
+    expect(calls).toHaveLength(2);
+  });
+
+  it("treats attempts: 1 as no retry", async () => {
+    const workflow = retryStep({ attempts: 1, baseDelayMs: 1, maxDelayMs: 1 });
+    const { foundry, calls } = fakeFoundry({
+      "agent-a": () => failedWithUsage(usageWith(5, 5)),
+    });
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    expect(calls).toHaveLength(1);
+    expect(events.some((event) => event.type === "node.retrying")).toBe(false);
+  });
+
+  it("continues after a tolerated step failure and records it", async () => {
+    const workflow = defineWorkflow({
+      id: "tolerate",
+      steps: [
+        {
+          id: "optional",
+          agent: "agent-a",
+          produces: { name: "optional-out" },
+          prompt: () => "x",
+          continueOnError: true,
+        },
+        { id: "required", agent: "agent-b", produces: { name: "out" }, prompt: () => "y" },
+      ],
+    });
+    const { foundry } = fakeFoundry({
+      "agent-a": failedWithUsage(usageWith(5, 5)),
+      "agent-b": completed("B"),
+    });
+    const events: WorkflowEvent[] = [];
+    let result: Extract<WorkflowEvent, { type: "workflow.completed" }>["result"] | undefined;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    expect(result?.status).toBe("completed");
+    expect(result?.artifacts).toEqual({ out: "B" });
+    expect(result?.failures).toEqual([
+      { id: "optional", type: "step", error: expect.objectContaining({ code: "RUN_FAILED" }) },
+    ]);
+    expect(events.some((event) => event.type === "node.tolerated")).toBe(true);
+  });
+
+  it("applies workflow defaults and lets a node disable continueOnError", async () => {
+    const workflow = defineWorkflow({
+      id: "policy",
+      policy: { retry: { attempts: 2, baseDelayMs: 1, maxDelayMs: 1 }, continueOnError: true },
+      steps: [
+        {
+          id: "a",
+          agent: "agent-a",
+          produces: { name: "out" },
+          prompt: () => "x",
+          continueOnError: false,
+        },
+      ],
+    });
+    const { foundry, calls } = fakeFoundry({
+      "agent-a": () => failedWithUsage(usageWith(5, 5)),
+    });
+
+    await expect(runWorkflow(foundry, workflow, { prompt: "go" })).rejects.toMatchObject({
+      code: "RUN_FAILED",
+    });
+    expect(calls).toHaveLength(2);
+  });
+
+  it("does not retry a structural failure", async () => {
+    const workflow = defineWorkflow({
+      id: "unknown",
+      steps: [
+        {
+          id: "a",
+          agent: "missing",
+          produces: { name: "out" },
+          prompt: () => "x",
+          retry: { attempts: 3, baseDelayMs: 1, maxDelayMs: 1 },
+        },
+      ],
+    });
+    const { foundry, calls } = fakeFoundry({});
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    expect(calls).toHaveLength(0);
+    expect(events.some((event) => event.type === "node.retrying")).toBe(false);
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "workflow.failed", error: expect.objectContaining({ code: "UNKNOWN_AGENT" }) }),
+    );
+  });
+
+  it("retries a failed command", async () => {
+    const workflow = defineWorkflow({
+      id: "command-retry",
+      steps: [
+        {
+          type: "command",
+          id: "check",
+          command: "check",
+          produces: { name: "out" },
+          retry: { attempts: 2, baseDelayMs: 1, maxDelayMs: 1 },
+        },
+      ],
+    });
+    const { foundry, commandCalls } = fakeFoundry(
+      {},
+      {
+        commands: {
+          check: (_input, call) =>
+            call === 1 ? commandResult({ exitCode: 1 }) : commandResult({ stdout: "ok" }),
+        },
+      },
+    );
+    const events: WorkflowEvent[] = [];
+    let result: Extract<WorkflowEvent, { type: "workflow.completed" }>["result"] | undefined;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    expect(commandCalls).toHaveLength(2);
+    expect(result?.status).toBe("completed");
+    expect(result?.artifacts.out).toMatchObject({ exitCode: 0, stdout: "ok" });
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "node.retrying", nodeType: "command", nodeID: "check" }),
+    );
+  });
+
+  it("tolerates a failed parallel branch without failing the group", async () => {
+    const workflow = defineWorkflow({
+      id: "parallel-tolerate",
+      steps: [
+        {
+          type: "parallel",
+          id: "group",
+          steps: [
+            {
+              id: "a",
+              agent: "agent-a",
+              produces: { name: "a-out" },
+              prompt: () => "x",
+              continueOnError: true,
+            },
+            { id: "b", agent: "agent-b", produces: { name: "b-out" }, prompt: () => "y" },
+          ],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry({
+      "agent-a": failedWithUsage(usageWith(5, 5)),
+      "agent-b": completed("B"),
+    });
+    const events: WorkflowEvent[] = [];
+    let result: Extract<WorkflowEvent, { type: "workflow.completed" }>["result"] | undefined;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    expect(result?.status).toBe("completed");
+    expect(result?.failures).toEqual([
+      { id: "a", type: "step", error: expect.objectContaining({ code: "RUN_FAILED" }) },
+    ]);
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "parallel.completed", failed: 0 }),
+    );
+  });
+
+  it("accounts for failed attempts when checking the retry budget", async () => {
+    const workflow = retryStep({ attempts: 3, baseDelayMs: 1, maxDelayMs: 1 });
+    const { foundry, calls } = fakeFoundry({
+      "agent-a": () => failedWithUsage(usageWith(10, 10)),
+    });
+
+    await expect(
+      runWorkflow(foundry, workflow, { prompt: "go", budget: { maxTokens: 20 } }),
+    ).rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
+    expect(calls).toHaveLength(1);
+  });
+});

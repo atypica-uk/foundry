@@ -16,6 +16,14 @@ The result of a workflow run.
 
 ***
 
+### failures?
+
+> `optional` **failures?**: [`WorkflowNodeFailure`](WorkflowNodeFailure.md)[]
+
+Failures tolerated by `continueOnError`, in execution order.
+
+***
+
 ### loops?
 
 > `optional` **loops?**: `Record`\<`string`, \{ `converged`: `boolean`; `iterations`: `number`; \}\>

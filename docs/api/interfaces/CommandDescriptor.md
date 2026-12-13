@@ -22,6 +22,14 @@ A harness-run command node: runs in the runtime's trust domain and stores its fu
 
 ***
 
+### continueOnError?
+
+> `optional` **continueOnError?**: `boolean`
+
+Record a failed command and continue with the next workflow node.
+
+***
+
 ### cwd?
 
 > `optional` **cwd?**: `string`
@@ -47,6 +55,15 @@ When false, a completed non-zero/signal result is stored and the workflow contin
 ### produces
 
 > **produces**: [`ArtifactSpec`](ArtifactSpec.md)
+
+***
+
+### retry?
+
+> `optional` **retry?**: `Partial`\<[`RetryConfig`](RetryConfig.md)\>
+
+Retry this command on failure. `attempts` counts the first run; `attempts:
+1` disables retries. Overrides `workflow.policy.retry`.
 
 ***
 

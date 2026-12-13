@@ -257,7 +257,10 @@ The runner emits `parallel.started`, then each branch's events tagged with
 `parallel.completed { branches, failed }`. The runner waits for **all** branches
 to settle before continuing; if any branch failed, the workflow then fails — a
 failing step branch has already emitted `step.failed`, a verify branch emits
-`verify.failed`, and successful branches have emitted their terminal event.
+`verify.failed`, and successful branches have emitted their terminal event. A
+branch with `continueOnError` is tolerated instead: it emits `node.tolerated`,
+does not count in `failed`, and is recorded in `WorkflowResult.failures`. See
+[Retries and tolerated failures](workflows.md#retries-and-tolerated-failures).
 
 ## Iterating a list: `forEach`
 

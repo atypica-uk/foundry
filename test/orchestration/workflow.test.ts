@@ -945,6 +945,104 @@ describe("defineWorkflow verify nodes", () => {
     expect(defineWorkflow(wf)).toBe(wf);
   });
 
+  it("accepts retry and continueOnError on atomic nodes and workflow defaults", () => {
+    const wf = {
+      id: "policy",
+      policy: {
+        retry: { attempts: 2, baseDelayMs: 1, maxDelayMs: 5 },
+        continueOnError: true,
+      },
+      steps: [
+        {
+          ...step("a", "agent-a", "one"),
+          retry: { attempts: 3 },
+          continueOnError: false,
+        },
+        command("c", "two", { retry: { attempts: 1 } }),
+        verify("v", "one", "three", { retry: { baseDelayMs: 0 } }),
+      ],
+    };
+    expect(() => defineWorkflow(wf)).not.toThrow();
+  });
+
+  it("rejects invalid workflow policies and retry values", () => {
+    for (const policy of [
+      "nope",
+      [],
+      { unknown: true },
+      { retry: "nope" },
+      { retry: { attempts: 0 } },
+      { retry: { baseDelayMs: -1 } },
+      { retry: { maxDelayMs: Number.POSITIVE_INFINITY } },
+      { retry: { unknown: 1 } },
+      { continueOnError: "yes" },
+    ]) {
+      expectInvalid(() =>
+        defineWorkflow({
+          id: "bad-policy",
+          policy: policy as never,
+          steps: [step("a", "agent-a", "one")],
+        }),
+      );
+    }
+  });
+
+  it("rejects invalid retry and continueOnError values on each atomic node", () => {
+    const nodes: unknown[] = [
+      { ...step("a", "agent-a", "one"), retry: { attempts: 0 } },
+      { ...step("a", "agent-a", "one"), retry: { unknown: 1 } },
+      { ...step("a", "agent-a", "one"), continueOnError: "yes" },
+      command("c", "two", { retry: { attempts: 0 } }),
+      command("c", "two", { continueOnError: 1 }),
+      verify("v", "one", "three", { retry: { attempts: 0 } }),
+      verify("v", "one", "three", {
+        continueOnError: "yes" as unknown as boolean,
+      }),
+    ];
+    for (const node of nodes) {
+      expectInvalid(() =>
+        defineWorkflow({ id: "bad-node-policy", steps: [node as never] }),
+      );
+    }
+  });
+
+  it("rejects policies on loop, parallel and forEach containers", () => {
+    for (const node of [
+      {
+        type: "loop" as const,
+        id: "l",
+        until: () => true,
+        maxIterations: 1,
+        steps: [step("a", "agent-a", "one")],
+        retry: { attempts: 2 },
+      },
+      {
+        type: "parallel" as const,
+        id: "p",
+        steps: [step("a", "agent-a", "one")],
+        continueOnError: true,
+      },
+      {
+        type: "forEach" as const,
+        id: "f",
+        items: "list",
+        produces: { name: "all" },
+        steps: [step("a", "agent-a", "one")],
+        retry: { attempts: 2 },
+      },
+    ]) {
+      expectInvalid(() =>
+        defineWorkflow({
+          id: "container-policy",
+          steps: [
+            step("list-step", "agent-a", "list"),
+            node,
+          ],
+        }),
+      );
+    }
+  });
+
   it("rejects a verify node producing a reserved repository artifact", () => {
     expectInvalid(() =>
       defineWorkflow({

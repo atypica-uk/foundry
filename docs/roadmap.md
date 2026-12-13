@@ -32,7 +32,6 @@ Nothing specced — pick the next item from `Later`.
 | F3 | Agents-as-tools and dynamic delegation | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec); [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | F1 | L |
 | F4 | Human-in-the-loop checkpoints | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | — | L |
 | F5 | Run persistence, resumability and a workflow registry | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec); [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | — | L |
-| F6 | Workflow-level retry and continue-on-error policies | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | — | M |
 | F7 | Declarative workflow authoring | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | — | L |
 | F8 | Pluggable artifact stores | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | H9 | M |
 | S1 | Evals | [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | F1 | L |
@@ -108,6 +107,12 @@ Nothing specced — pick the next item from `Later`.
   publisher configured
   ([foundry-plugins#17](https://github.com/atypica-uk/foundry-plugins/pull/17);
   [#183](https://github.com/atypica-uk/foundry/issues/183)).
+- F6: Workflow-level retry and continue-on-error policies. Workflows and atomic
+  nodes accept a retry policy and `continueOnError`; retries emit
+  `node.retrying`, tolerated failures emit `node.tolerated`, aggregate usage
+  includes failed attempts, and `WorkflowResult.failures` records tolerated
+  nodes. Shipped in 0.2.10
+  ([spec](superpowers/specs/2026-12-13-workflow-policies.md)).
 - R5: Isolated image registry. `@atypica/foundry@0.2.6` pins
   `ghcr.io/atypica-uk/foundry-isolated@sha256:398b2bb2069c0706096fcfec72cd3270bc3d9d833537012392265035a3393125`.
   The release workflow builds multi-arch `linux/amd64`/`linux/arm64` images with
