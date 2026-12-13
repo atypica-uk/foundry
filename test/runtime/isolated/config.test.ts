@@ -1061,6 +1061,63 @@ describe("resolveIsolatedConfig", () => {
     expect(resolved.credentials).toEqual({ acme: "acme-key" });
   });
 
+  it("carries an adapter package and provider settings on a plugin route", () => {
+    const route: ProviderRoute = {
+      providerID: "acme",
+      baseURL: "https://acme.test/v1",
+      modelPaths: ["/v1/chat"],
+      auth: { type: "bearer" },
+      credential: "acme-key",
+      package: "@ai-sdk/openai-compatible",
+      settings: { litellmProxy: true, includeUsage: true },
+      models: [metadata()],
+    };
+
+    const resolved = resolveIsolatedConfig(
+      options(),
+      singleProviderPolicy("acme"),
+      agents,
+      [],
+      [route],
+    );
+
+    expect(resolved.routes.acme).toMatchObject({
+      package: "@ai-sdk/openai-compatible",
+      settings: { litellmProxy: true, includeUsage: true },
+    });
+  });
+
+  it("rejects invalid plugin route package and settings", () => {
+    const base: ProviderRoute = {
+      providerID: "acme",
+      baseURL: "https://acme.test/v1",
+      modelPaths: ["/v1/chat"],
+      auth: { type: "bearer" },
+      credential: "acme-key",
+      models: [metadata()],
+    };
+
+    for (const overrides of [
+      { package: "not a package" },
+      { settings: { baseURL: "https://evil.test" } },
+      { settings: { apiKey: "nope" } },
+      { settings: [] },
+      { settings: { big: "x".repeat(16 * 1024 + 1) } },
+    ]) {
+      expectCode(
+        () =>
+          resolveIsolatedConfig(
+            options(),
+            singleProviderPolicy("acme"),
+            agents,
+            [],
+            [{ ...base, ...overrides } as ProviderRoute],
+          ),
+        "INVALID_DESCRIPTOR",
+      );
+    }
+  });
+
   it("applies runtime overrides after a plugin route", () => {
     const route: ProviderRoute = {
       providerID: "acme",

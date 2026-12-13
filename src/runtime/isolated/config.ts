@@ -20,6 +20,7 @@ import type {
   ProviderRoute,
 } from "../../plugins/contract";
 import { parseModelMetadataList } from "../../plugins/modelMetadata";
+import type { Json } from "../../types";
 import { FoundryError } from "../errors";
 import isolatedImageConfig from "../../isolated-image.json";
 
@@ -123,6 +124,10 @@ export interface ResolvedProviderRoute {
   modelPaths: string[];
   /** An OpenCode catalog provider id to inherit models and metadata from. */
   canonical?: string;
+  /** An OpenCode provider adapter package. */
+  package?: string;
+  /** Provider-level settings, merged before Foundry's baseURL and apiKey. */
+  settings?: Record<string, Json>;
   /**
    * Declared model metadata keyed by canonical model id. Present when a plugin
    * route or runtime option supplies it; required for custom providers without
@@ -219,6 +224,48 @@ function mergeModelMetadata(
     }
   }
   return merged;
+}
+
+const PROVIDER_PACKAGE_PATTERN = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
+const MAX_PROVIDER_SETTINGS_KEYS = 32;
+const MAX_PROVIDER_SETTINGS_BYTES = 16 * 1024;
+
+function resolveProviderPackage(providerID: string, value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !PROVIDER_PACKAGE_PATTERN.test(value)) {
+    invalid(`Provider "${providerID}" package must be an npm package name`);
+  }
+  return value;
+}
+
+function resolveProviderSettings(
+  providerID: string,
+  value: unknown,
+): Record<string, Json> | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    invalid(`Provider "${providerID}" settings must be an object`);
+  }
+  const settings = value as Record<string, Json>;
+  const entries = Object.entries(settings);
+  if (entries.length > MAX_PROVIDER_SETTINGS_KEYS) {
+    invalid(
+      `Provider "${providerID}" settings must have at most ${MAX_PROVIDER_SETTINGS_KEYS} keys`,
+    );
+  }
+  for (const [key] of entries) {
+    if (key.toLowerCase() === "baseurl" || key.toLowerCase() === "apikey") {
+      invalid(`Provider "${providerID}" settings cannot override reserved key "${key}"`);
+    }
+  }
+  try {
+    if (Buffer.byteLength(JSON.stringify(settings), "utf8") > MAX_PROVIDER_SETTINGS_BYTES) {
+      invalid(`Provider "${providerID}" settings must be at most ${MAX_PROVIDER_SETTINGS_BYTES} bytes`);
+    }
+  } catch (error) {
+    invalid(`Provider "${providerID}" settings must be JSON-serializable`, error);
+  }
+  return settings;
 }
 
 function isOAuthShaped(value: string): boolean {
@@ -656,6 +703,14 @@ export function resolveIsolatedConfig(
       modelMetadata.size === 0
         ? {}
         : { models: Object.fromEntries(modelMetadata) as Record<string, ModelMetadata> };
+    const providerPackage =
+      pluginRoute?.package === undefined
+        ? undefined
+        : resolveProviderPackage(providerID, pluginRoute.package);
+    const providerSettings =
+      pluginRoute?.settings === undefined
+        ? undefined
+        : resolveProviderSettings(providerID, pluginRoute.settings);
 
     if (
       (pluginRoute !== undefined || registry === undefined) &&
@@ -696,6 +751,8 @@ export function resolveIsolatedConfig(
         ...(pluginRoute.canonical === undefined
           ? {}
           : { canonical: pluginRoute.canonical }),
+        ...(providerPackage === undefined ? {} : { package: providerPackage }),
+        ...(providerSettings === undefined ? {} : { settings: providerSettings }),
         ...modelConfig,
       };
       continue;

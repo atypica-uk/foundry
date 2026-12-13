@@ -17,7 +17,10 @@ import {
 const ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 const ID_MESSAGE = "must match ^[a-z0-9][a-z0-9._-]*$";
 const PROVIDER_ID_PATTERN = /^[a-zA-Z0-9._-]+$/;
+const PACKAGE_PATTERN = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const TOOL_NAME_PATTERN = /^[a-zA-Z0-9_-]+$/;
+const MAX_PROVIDER_SETTINGS_KEYS = 32;
+const MAX_PROVIDER_SETTINGS_BYTES = 16 * 1024;
 const SCOPES = ["run", "workflow", "executor"] as const;
 
 function isOAuthShaped(value: string): boolean {
@@ -105,6 +108,11 @@ const providerRouteSchema = z
       .string()
       .regex(PROVIDER_ID_PATTERN, "canonical must match ^[a-zA-Z0-9._-]+$")
       .optional(),
+    package: z
+      .string()
+      .regex(PACKAGE_PATTERN, "package must be an npm package name")
+      .optional(),
+    settings: z.record(z.string().min(1), z.json()).optional(),
     models: modelMetadataListSchema.optional(),
   })
   .superRefine((route, ctx) => {
@@ -155,6 +163,33 @@ const providerRouteSchema = z
         path: ["credential"],
         message: 'credential is required when auth is not "none"',
       });
+    }
+
+    if (route.settings !== undefined) {
+      const entries = Object.entries(route.settings);
+      if (entries.length > MAX_PROVIDER_SETTINGS_KEYS) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["settings"],
+          message: `settings must have at most ${MAX_PROVIDER_SETTINGS_KEYS} keys`,
+        });
+      }
+      for (const [key] of entries) {
+        if (key.toLowerCase() === "baseurl" || key.toLowerCase() === "apikey") {
+          ctx.addIssue({
+            code: "custom",
+            path: ["settings", key],
+            message: `settings cannot override reserved key "${key}"`,
+          });
+        }
+      }
+      if (Buffer.byteLength(JSON.stringify(route.settings), "utf8") > MAX_PROVIDER_SETTINGS_BYTES) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["settings"],
+          message: `settings must be at most ${MAX_PROVIDER_SETTINGS_BYTES} bytes`,
+        });
+      }
     }
   });
 

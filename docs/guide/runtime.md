@@ -283,6 +283,12 @@ mounted only into the proxy; the agent's generated configuration contains the
 per-instance proxy token instead, so the agent can reach the proxy but never sees
 a provider credential.
 
+A route can declare an OpenCode adapter `package` and bounded provider
+`settings` (for example an OpenAI-compatible adapter with `includeUsage`).
+Foundry writes its proxy `baseURL` and `apiKey` after those settings and rejects
+attempts to override either, so the generated config can never redirect the
+proxy or replace its token.
+
 ### Model metadata
 
 A plugin route or an unlisted provider declares model metadata so the

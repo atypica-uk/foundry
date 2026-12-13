@@ -221,6 +221,44 @@ describe("provider route validation", () => {
     expect(() => definePlugin(pluginWithRoutes(routes))).not.toThrow();
   });
 
+  it("accepts an adapter package and bounded provider settings", () => {
+    expect(() =>
+      definePlugin(
+        pluginWithRoutes([
+          route({
+            package: "@ai-sdk/openai-compatible",
+            settings: {
+              litellmProxy: true,
+              includeUsage: true,
+              extra: { nested: [1, "two", null] },
+            },
+          }),
+        ]),
+      ),
+    ).not.toThrow();
+  });
+
+  it("rejects a malformed package or reserved/oversized settings", () => {
+    for (const overrides of [
+      { package: "@scope/" },
+      { package: "not a package" },
+      { settings: { baseURL: "https://evil.test" } },
+      { settings: { apiKey: "nope" } },
+      { settings: { BASEURL: "https://evil.test" } },
+      {
+        settings: Object.fromEntries(
+          Array.from({ length: 33 }, (_, index) => [`key${index}`, true]),
+        ),
+      },
+      { settings: { big: "x".repeat(16 * 1024 + 1) } },
+    ] as Partial<ProviderRoute>[]) {
+      expectInvalid(
+        () => definePlugin(pluginWithRoutes([route(overrides)])),
+        /package|settings|baseURL|apiKey/i,
+      );
+    }
+  });
+
   it("rejects an invalid provider id", () => {
     expectInvalid(() => definePlugin(pluginWithRoutes([route({ providerID: "bad id" })])), /providerID/);
   });

@@ -63,8 +63,28 @@ limits or pricing.
 
 ***
 
+### package?
+
+> `optional` **package?**: `string`
+
+An OpenCode provider adapter package, such as
+`@ai-sdk/openai-compatible`. Omitted means the built-in/canonical
+adapter.
+
+***
+
 ### providerID
 
 > **providerID**: `string`
 
 The providerID used by the model policy and agent descriptors.
+
+***
+
+### settings?
+
+> `optional` **settings?**: `Record`\<`string`, [`Json`](../type-aliases/Json.md)\>
+
+Provider-level settings emitted after Foundry's `baseURL` and `apiKey`.
+Trusted host configuration; the reserved `baseURL` and `apiKey` keys are
+rejected so a route cannot replace the proxy origin or token.
