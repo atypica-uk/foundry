@@ -37,7 +37,6 @@ Nothing specced — pick the next item from `Later`.
 | S1 | Evals | [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | F1 | L |
 | S2 | CLI and bin (interfaces layer) | [progress-output design §2](superpowers/specs/2026-11-29-foundry-progress-output-design.md#2-scope); [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | F2 | L |
 | S3 | Docs site phase 2: hosted, search, versioning | [docs design §2](superpowers/specs/2026-11-29-foundry-docs-design.md#2-scope) | — | M |
-| S4 | Nested control flow: allow bounded nested loops, `forEach` and parallel bodies (currently rejected by validation). [#201](https://github.com/atypica-uk/foundry/issues/201) | [control-flow design §8](superpowers/specs/2026-11-29-foundry-control-flow-design.md#8-future-phases--open-questions) | — | M |
 | R2 | Release Please PRs are created with `GITHUB_TOKEN`, so they do not trigger CI. Use a GitHub App/PAT token for the action or accept the publish job's checks as the gate. | GitHub App support is wired in `release.yml`; add the `RELEASE_APP_ID` / `RELEASE_APP_PRIVATE_KEY` secrets. | — | S |
 | R3 | Re-evaluate the Node ≥ 26.4 floor when `@opencode/sdk` stops pulling `@opentui/core`; Foundry's own code still runs on Node 24. | FUP-23 / PR #116 | — | S |
 | R4 | Remove the Release workflow fallback once release-please fixes tagging for single-package Node repos with `include-component-in-tag: false` ([issue #1205](https://github.com/googleapis/release-please-action/issues/1205)). | PR #124 | — | S |
@@ -65,7 +64,6 @@ Nothing specced — pick the next item from `Later`.
 ## Open decisions
 
 - Deterministic test model for runtime integration tests ([core design §10](superpowers/specs/2026-11-28-foundry-core-design.md#10-open-questions)).
-- Whether nested loops justify their complexity (S4).
 
 ## Done
 
@@ -143,6 +141,13 @@ Nothing specced — pick the next item from `Later`.
   0.2.14
   ([spec](superpowers/specs/2026-12-13-isolated-skills-and-extra-plugins.md);
   [#200](https://github.com/atypica-uk/foundry/issues/200)).
+- S4: Nested control flow. Loops and `forEach` bodies accept loops, nested
+  `forEach` and parallel groups, bounded to 4 container levels and a composed
+  `forEach` concurrency of 64. Nested container events carry a bounded `path`
+  ancestry tag, loop keys stay unique across items, and budgets, abort and usage
+  compose through the nesting. Parallel branches stay atomic. Shipped in 0.2.15
+  ([spec](superpowers/specs/2026-12-13-nested-control-flow.md);
+  [#201](https://github.com/atypica-uk/foundry/issues/201)).
 - R5: Isolated image registry. `@atypica/foundry@0.2.6` pins
   `ghcr.io/atypica-uk/foundry-isolated@sha256:398b2bb2069c0706096fcfec72cd3270bc3d9d833537012392265035a3393125`.
   The release workflow builds multi-arch `linux/amd64`/`linux/arm64` images with

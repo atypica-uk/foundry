@@ -189,12 +189,15 @@ export interface VerifyDescriptor {
   when?: (ctx: WorkflowContext) => boolean;
 }
 
-/** A step inside a loop: an agent step, a command, a tool or a verify node. */
+/** A step inside a loop: an atomic node or a bounded container. */
 export type LoopStep =
   | StepDescriptor
   | CommandDescriptor
   | ToolStepDescriptor
-  | VerifyDescriptor;
+  | VerifyDescriptor
+  | ParallelDescriptor
+  | ForEachDescriptor
+  | LoopDescriptor;
 
 /** A branch inside a parallel group: an agent step or a verify node. */
 export type ParallelStep = StepDescriptor | VerifyDescriptor;
@@ -216,18 +219,22 @@ export interface ParallelDescriptor {
    * Branches are agent steps or verify nodes. A verify branch reads only
    * findings available before the group and runs its verifier pool inside the
    * branch. Additive budget dimensions (cost, tokens, turns) are divided across
-   * branches; duration is shared wall-clock.
+   * branches; duration is shared wall-clock. Branches stay atomic: a parallel
+   * group may sit inside a loop or `forEach` body, but its own branches cannot
+   * be containers. Use a `forEach` to fan out per item.
    */
   steps: ParallelStep[];
 }
 
-/** A body node inside a `forEach`: an agent step, command, tool, verify or loop. */
+/** A body node inside a `forEach`: an atomic node or a bounded container. */
 export type ForEachStep =
   | StepDescriptor
   | CommandDescriptor
   | ToolStepDescriptor
   | VerifyDescriptor
-  | LoopDescriptor;
+  | LoopDescriptor
+  | ParallelDescriptor
+  | ForEachDescriptor;
 
 /** One item's collected result from a `forEach` node. */
 export interface ForEachItemResult {
@@ -244,7 +251,7 @@ export interface ForEachDescriptor {
   items: string | ((ctx: WorkflowContext) => unknown);
   /** The collected results, in input order. */
   produces: ArtifactSpec;
-  /** Body nodes; loops are allowed, parallel groups and nested `forEach` are not. */
+  /** Body nodes; atomic steps, loops, nested `forEach` and parallel groups. */
   steps: ForEachStep[];
   /** How many items may run at once; an integer from 1 to 16, default 1. */
   concurrency?: number;
@@ -361,6 +368,8 @@ function isVerify(node: WorkflowNode): node is VerifyDescriptor {
 
 const MAX_VERIFY_CONCURRENCY = 16;
 const MAX_FOR_EACH_CONCURRENCY = 16;
+const MAX_NESTING_DEPTH = 4;
+const MAX_NESTED_CONCURRENCY = 64;
 
 /** Validates and returns a `WorkflowDescriptor`; throws `FoundryError("INVALID_DESCRIPTOR")` on invalid input. */
 export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor {
@@ -738,7 +747,8 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
   };
 
   interface BodyValidation {
-    allowLoop?: boolean;
+    depth?: number;
+    concurrency?: number;
     rejectShadowing?: boolean;
     rejectCapture?: boolean;
     forbidden?: ReadonlySet<string>;
@@ -758,14 +768,16 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     for (const raw of nodes) {
       if (!raw || typeof raw !== "object") invalid("Workflow entry must be an object");
       const node = raw as WorkflowNode;
-      if (isParallel(node) || isForEach(node)) {
-        invalid("A workflow body must not contain nested parallel or forEach nodes");
-      }
       if (isLoop(node)) {
-        if (options.allowLoop === false) {
-          invalid("A loop body must not contain nested nodes");
-        }
         validateLoopShape(node, available, options, scope);
+        continue;
+      }
+      if (isForEach(node)) {
+        validateForEachShape(node, available, options, scope);
+        continue;
+      }
+      if (isParallel(node)) {
+        validateParallelShape(node, available, options, scope);
         continue;
       }
       let produced: string;
@@ -815,6 +827,9 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     options: BodyValidation = {},
     scope: Set<string> = new Set<string>(),
   ): void => {
+    if ((options.depth ?? 0) >= MAX_NESTING_DEPTH) {
+      invalid(`Loop "${String((loop as { id?: unknown }).id)}" exceeds the maximum nesting depth`);
+    }
     if (typeof loop.id !== "string" || loop.id.length === 0) invalid("Loop id is required");
     if (ids.has(loop.id)) invalid(`Duplicate id "${loop.id}"`);
     ids.add(loop.id);
@@ -832,8 +847,194 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
       invalid(`Loop "${loop.id}" requires maxIterations to be a positive integer`);
     }
     const loopScope = new Set<string>();
-    validateBody(loop.steps, available, { ...options, allowLoop: false }, loopScope);
+    validateBody(
+      loop.steps,
+      available,
+      { ...options, depth: (options.depth ?? 0) + 1 },
+      loopScope,
+    );
     for (const name of loopScope) scope.add(name);
+  };
+
+  const validateForEachShape = (
+    node: ForEachDescriptor,
+    available: Set<string>,
+    options: BodyValidation,
+    scope: Set<string>,
+  ): void => {
+    if ((options.depth ?? 0) >= MAX_NESTING_DEPTH) {
+      invalid(`ForEach "${String((node as { id?: unknown }).id)}" exceeds the maximum nesting depth`);
+    }
+    if (typeof node.id !== "string" || node.id.length === 0) {
+      invalid("ForEach id is required");
+    }
+    if (ids.has(node.id)) invalid(`Duplicate id "${node.id}"`);
+    ids.add(node.id);
+    if (typeof node.items !== "string" && typeof node.items !== "function") {
+      invalid(`ForEach "${node.id}" items must be an artifact name or a function`);
+    }
+    if (typeof node.items === "string") {
+      if (node.items.length === 0) {
+        invalid(`ForEach "${node.id}" items must not be empty`);
+      }
+      if (!available.has(node.items)) {
+        invalid(
+          `ForEach "${node.id}" reads items artifact "${node.items}" which is not available`,
+        );
+      }
+    }
+    if (
+      !node.produces ||
+      typeof node.produces.name !== "string" ||
+      node.produces.name.length === 0
+    ) {
+      invalid(`ForEach "${node.id}" requires produces.name`);
+    }
+    if (reserved.has(node.produces.name)) {
+      invalid(
+        `ForEach "${node.id}" produces artifact "${node.produces.name}" which is reserved for repository state`,
+      );
+    }
+    if (node.produces.repair !== undefined) {
+      invalid(`ForEach "${node.id}" cannot use produces.repair`);
+    }
+    rejectInitialCollision(node.produces.name, `ForEach "${node.id}"`);
+    if (
+      scope.has(node.produces.name) ||
+      (options.shadowBase ?? available).has(node.produces.name) ||
+      options.forbidden?.has(node.produces.name)
+    ) {
+      invalid(`Artifact "${node.produces.name}" shadows an outer artifact or the forEach result`);
+    }
+    if (
+      node.concurrency !== undefined &&
+      (!Number.isInteger(node.concurrency) ||
+        node.concurrency < 1 ||
+        node.concurrency > MAX_FOR_EACH_CONCURRENCY)
+    ) {
+      invalid(
+        `ForEach "${node.id}" concurrency must be an integer between 1 and ${MAX_FOR_EACH_CONCURRENCY}`,
+      );
+    }
+    const nestedConcurrency = (options.concurrency ?? 1) * (node.concurrency ?? 1);
+    if (nestedConcurrency > MAX_NESTED_CONCURRENCY) {
+      invalid(
+        `ForEach "${node.id}" exceeds the maximum nested concurrency of ${MAX_NESTED_CONCURRENCY}`,
+      );
+    }
+    if (node.budget !== undefined) {
+      try {
+        validateBudget(node.budget);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        invalid(`ForEach "${node.id}" has invalid budget: ${detail}`);
+      }
+    }
+    const allowed = new Set([
+      "type",
+      "id",
+      "items",
+      "produces",
+      "steps",
+      "concurrency",
+      "budget",
+    ]);
+    const unknown = Object.keys(node as unknown as Record<string, unknown>).filter(
+      (key) => !allowed.has(key),
+    );
+    if (unknown.length > 0) {
+      invalid(`ForEach "${node.id}" cannot define ${unknown[0]}`);
+    }
+    const bodyKnown = new Set(available);
+    validateBody(
+      node.steps,
+      bodyKnown,
+      {
+        ...options,
+        depth: (options.depth ?? 0) + 1,
+        concurrency: nestedConcurrency,
+        rejectShadowing: true,
+        rejectCapture: true,
+        forbidden: new Set([...(options.forbidden ?? []), node.produces.name]),
+        shadowBase: new Set(available),
+      },
+      new Set<string>(),
+    );
+    scope.add(node.produces.name);
+    available.add(node.produces.name);
+  };
+
+  const validateParallelShape = (
+    node: ParallelDescriptor,
+    available: Set<string>,
+    options: BodyValidation,
+    scope: Set<string>,
+  ): void => {
+    if ((options.depth ?? 0) >= MAX_NESTING_DEPTH) {
+      invalid(`Parallel "${String((node as { id?: unknown }).id)}" exceeds the maximum nesting depth`);
+    }
+    if (typeof node.id !== "string" || node.id.length === 0) invalid("Parallel id is required");
+    if (ids.has(node.id)) invalid(`Duplicate id "${node.id}"`);
+    ids.add(node.id);
+    if ((node as { capture?: unknown }).capture !== undefined) {
+      invalid(`Parallel "${node.id}" cannot capture repository state`);
+    }
+    if (
+      (node as { retry?: unknown }).retry !== undefined ||
+      (node as { continueOnError?: unknown }).continueOnError !== undefined
+    ) {
+      invalid(
+        `Parallel "${node.id}" cannot define retry or continueOnError; set them on its branches`,
+      );
+    }
+    if (!Array.isArray(node.steps) || node.steps.length === 0) {
+      invalid(`Parallel "${node.id}" must have at least one step`);
+    }
+    const groupScope = new Set<string>();
+    for (const branch of node.steps) {
+      if (
+        isLoop(branch as unknown as WorkflowNode) ||
+        isParallel(branch as unknown as WorkflowNode) ||
+        isForEach(branch as unknown as WorkflowNode)
+      ) {
+        invalid(`Parallel "${node.id}" must not contain nested nodes`);
+      }
+      if (
+        isCommand(branch as unknown as WorkflowNode) ||
+        isTool(branch as unknown as WorkflowNode)
+      ) {
+        invalid(`Parallel "${node.id}" must not contain command or tool nodes`);
+      }
+      if (isVerify(branch)) {
+        validateVerifyShape(branch, available);
+      } else {
+        validateStepShape(branch);
+        if (branch.capture !== undefined) {
+          invalid(
+            `Parallel "${node.id}" branch "${branch.id}" cannot capture repository state`,
+          );
+        }
+        checkConsumes(branch, available);
+      }
+      rejectInitialCollision(
+        branch.produces.name,
+        `Parallel "${node.id}" branch "${branch.id}"`,
+      );
+      if (
+        groupScope.has(branch.produces.name) ||
+        (options.shadowBase ?? available).has(branch.produces.name) ||
+        options.forbidden?.has(branch.produces.name)
+      ) {
+        invalid(
+          `Parallel "${node.id}" branch "${branch.id}" artifact "${branch.produces.name}" is already produced`,
+        );
+      }
+      groupScope.add(branch.produces.name);
+    }
+    for (const name of groupScope) {
+      scope.add(name);
+      available.add(name);
+    }
   };
 
   const topScope = new Set<string>();
@@ -846,150 +1047,12 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     }
 
     if (isForEach(node)) {
-      if (typeof node.id !== "string" || node.id.length === 0) {
-        invalid("ForEach id is required");
-      }
-      if (ids.has(node.id)) invalid(`Duplicate id "${node.id}"`);
-      ids.add(node.id);
-      if (typeof node.items !== "string" && typeof node.items !== "function") {
-        invalid(`ForEach "${node.id}" items must be an artifact name or a function`);
-      }
-      if (typeof node.items === "string") {
-        if (node.items.length === 0) {
-          invalid(`ForEach "${node.id}" items must not be empty`);
-        }
-        if (!known.has(node.items)) {
-          invalid(
-            `ForEach "${node.id}" reads items artifact "${node.items}" which is not available`,
-          );
-        }
-      }
-      if (
-        !node.produces ||
-        typeof node.produces.name !== "string" ||
-        node.produces.name.length === 0
-      ) {
-        invalid(`ForEach "${node.id}" requires produces.name`);
-      }
-      if (reserved.has(node.produces.name)) {
-        invalid(
-          `ForEach "${node.id}" produces artifact "${node.produces.name}" which is reserved for repository state`,
-        );
-      }
-      if (node.produces.repair !== undefined) {
-        invalid(`ForEach "${node.id}" cannot use produces.repair`);
-      }
-      rejectInitialCollision(node.produces.name, `ForEach "${node.id}"`);
-      if (topScope.has(node.produces.name)) {
-        invalid(`Duplicate artifact "${node.produces.name}" in the same scope`);
-      }
-      if (
-        node.concurrency !== undefined &&
-        (!Number.isInteger(node.concurrency) ||
-          node.concurrency < 1 ||
-          node.concurrency > MAX_FOR_EACH_CONCURRENCY)
-      ) {
-        invalid(
-          `ForEach "${node.id}" concurrency must be an integer between 1 and ${MAX_FOR_EACH_CONCURRENCY}`,
-        );
-      }
-      if (node.budget !== undefined) {
-        try {
-          validateBudget(node.budget);
-        } catch (error) {
-          const detail = error instanceof Error ? error.message : String(error);
-          invalid(`ForEach "${node.id}" has invalid budget: ${detail}`);
-        }
-      }
-      const forEachAllowed = new Set([
-        "type",
-        "id",
-        "items",
-        "produces",
-        "steps",
-        "concurrency",
-        "budget",
-      ]);
-      const forEachUnknown = Object.keys(node as unknown as Record<string, unknown>).filter(
-        (key) => !forEachAllowed.has(key),
-      );
-      if (forEachUnknown.length > 0) {
-        invalid(`ForEach "${node.id}" cannot define ${forEachUnknown[0]}`);
-      }
-      const bodyKnown = new Set(known);
-      validateBody(
-        node.steps,
-        bodyKnown,
-        {
-          allowLoop: true,
-          rejectShadowing: true,
-          rejectCapture: true,
-          forbidden: new Set([node.produces.name]),
-          shadowBase: new Set(known),
-        },
-        new Set<string>(),
-      );
-      topScope.add(node.produces.name);
-      known.add(node.produces.name);
+      validateForEachShape(node, known, {}, topScope);
       continue;
     }
 
     if (isParallel(node)) {
-      if (typeof node.id !== "string" || node.id.length === 0) invalid("Parallel id is required");
-      if (ids.has(node.id)) invalid(`Duplicate id "${node.id}"`);
-      ids.add(node.id);
-      if ((node as { capture?: unknown }).capture !== undefined) {
-        invalid(`Parallel "${node.id}" cannot capture repository state`);
-      }
-      if (
-        (node as { retry?: unknown }).retry !== undefined ||
-        (node as { continueOnError?: unknown }).continueOnError !== undefined
-      ) {
-        invalid(
-          `Parallel "${node.id}" cannot define retry or continueOnError; set them on its branches`,
-        );
-      }
-      if (!Array.isArray(node.steps) || node.steps.length === 0) {
-        invalid(`Parallel "${node.id}" must have at least one step`);
-      }
-      const groupScope = new Set<string>();
-      for (const branch of node.steps) {
-        if (
-          isLoop(branch as unknown as WorkflowNode) ||
-          isParallel(branch as unknown as WorkflowNode) ||
-          isForEach(branch as unknown as WorkflowNode)
-        ) {
-          invalid(`Parallel "${node.id}" must not contain nested nodes`);
-        }
-        if (
-          isCommand(branch as unknown as WorkflowNode) ||
-          isTool(branch as unknown as WorkflowNode)
-        ) {
-          invalid(`Parallel "${node.id}" must not contain command or tool nodes`);
-        }
-        if (isVerify(branch)) {
-          validateVerifyShape(branch, known);
-          rejectInitialCollision(branch.produces.name, `Parallel "${node.id}" branch "${branch.id}"`);
-          if (groupScope.has(branch.produces.name) || known.has(branch.produces.name)) {
-            invalid(`Parallel "${node.id}" branch "${branch.id}" artifact "${branch.produces.name}" is already produced`);
-          }
-          groupScope.add(branch.produces.name);
-          continue;
-        }
-        validateStepShape(branch);
-        if (branch.capture !== undefined) {
-          invalid(
-            `Parallel "${node.id}" branch "${branch.id}" cannot capture repository state`,
-          );
-        }
-        rejectInitialCollision(branch.produces.name, `Parallel "${node.id}" branch "${branch.id}"`);
-        if (groupScope.has(branch.produces.name) || known.has(branch.produces.name)) {
-          invalid(`Parallel "${node.id}" branch "${branch.id}" artifact "${branch.produces.name}" is already produced`);
-        }
-        checkConsumes(branch, known);
-        groupScope.add(branch.produces.name);
-      }
-      for (const name of groupScope) known.add(name);
+      validateParallelShape(node, known, {}, topScope);
       continue;
     }
 

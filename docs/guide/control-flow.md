@@ -62,7 +62,7 @@ interface LoopDescriptor {
   id: string;
   until: (ctx: WorkflowContext) => boolean;
   maxIterations: number;
-  steps: LoopStep[];      // StepDescriptor | CommandDescriptor | VerifyDescriptor
+  steps: LoopStep[];      // atomic steps, commands, verify, loop, parallel or forEach
 }
 ```
 
@@ -70,8 +70,9 @@ interface LoopDescriptor {
   runs at least once.
 - `maxIterations` is a positive-integer guard: if `until` never becomes true,
   the loop stops after this many iterations and the workflow **continues**.
-- `steps` are plain steps, command gates or verify nodes only — no nested loops,
-  parallel groups or `forEach` nodes.
+- `steps` may contain atomic steps, command gates, verify nodes, loops, parallel
+  groups and `forEach` nodes. Nesting is bounded to 4 container levels, and the
+  product of `forEach` concurrency along a path may not exceed 64.
 
 Artifacts written inside a loop are **latest-wins**, so a body step may
 re-produce a name from an earlier iteration (or from before the loop) and later
@@ -234,13 +235,16 @@ type ParallelStep = StepDescriptor | VerifyDescriptor;
 interface ParallelDescriptor {
   type: "parallel";
   id: string;
-  steps: ParallelStep[]; // agent steps or verify nodes
+  steps: ParallelStep[]; // agent steps or verify nodes; branches stay atomic
 }
 ```
 
 - Branches run **concurrently** (unbounded) and the workflow joins with
   **wait-all** semantics — every branch runs to completion before the group
   finishes, even if one fails.
+- Branches stay atomic: a parallel group may appear inside a loop or `forEach`
+  body, but its own branches cannot be loops, `forEach` or parallel groups. Fan
+  out per item with a `forEach`, then run a parallel group inside each item.
 - Each branch produces a **distinctly named** artifact. Parallel names must not
   shadow each other or any artifact produced before the group, since concurrent
   writes to one name would be ambiguous.
@@ -297,19 +301,24 @@ plan, files to inspect, test cases to run:
   scope; the only output is `produces`, an ordered array of
   `{ index, item, artifacts }`. This prevents item 2 from overwriting item 1's
   `code` or `review`.
-- The body may contain steps, commands, verify nodes and a loop. It may not
-  contain a `parallel` group or another `forEach`, and repository capture is
-  rejected inside it. Items run sequentially by default; set `concurrency` to an
-  integer from 1 to 16 to run several at once.
+- The body may contain steps, commands, verify nodes, loops, parallel groups and
+  another `forEach`. Nesting is bounded to 4 container levels and the product of
+  `forEach` concurrency along a path may not exceed 64, so a nested fan-out
+  cannot multiply concurrency without limit. Repository capture is rejected
+  inside it. Items run sequentially by default; set `concurrency` to an integer
+  from 1 to 16 to run several at once.
 - The runner emits `forEach.started`, per-item
   `forEach.item.started`/`completed`/`failed`, and `forEach.completed` or
   `forEach.failed`. Body events carry `forEachID` and `itemIndex` tags, so
-  concurrent items remain attributable.
+  concurrent items remain attributable. Tagged events also carry `path`, the
+  ancestry chain from the root: container ids, with `[index]` on an item segment
+  (for example `["tasks[1]", "checks", "panel"]`).
 - A body failure stops scheduling new items and fails the node once in-flight
   items settle; there is no partial result. Completed item results are still
   collected in **input order**, regardless of completion order. Nested loop
-  status is recorded in `WorkflowResult.loops` under
-  `<forEachID>:<itemIndex>:<loopID>`.
+  status is recorded in `WorkflowResult.loops`: `<forEachID>:<itemIndex>:<loopID>`
+  for a loop directly in the item, prefixed by outer item segments when it is
+  deeper (for example `tasks[1]:checks:0:review`).
 - `budget` caps each item, composed narrow-only with the remaining workflow
   budget. Each item's steps share that cap; usage still counts once in the
   workflow aggregate.

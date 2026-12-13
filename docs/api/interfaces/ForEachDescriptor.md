@@ -52,7 +52,7 @@ The collected results, in input order.
 
 > **steps**: [`ForEachStep`](../type-aliases/ForEachStep.md)[]
 
-Body nodes; loops are allowed, parallel groups and nested `forEach` are not.
+Body nodes; atomic steps, loops, nested `forEach` and parallel groups.
 
 ***
 

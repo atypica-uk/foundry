@@ -204,9 +204,23 @@ describe("defineWorkflow", () => {
     expectInvalid(() => defineWorkflow(wf));
   });
 
-  it("rejects nested loops", () => {
+  it("accepts nested loops within the depth bound", () => {
     const wf = { id: "w", steps: [{ id: "loop", type: "loop" as const, until: () => true, maxIterations: 1, steps: [{ id: "loop2", type: "loop" as const, until: () => true, maxIterations: 1, steps: [{ id: "b", agent: "y", produces: { name: "two" }, prompt: () => "b" }] }] } as never] };
-    expectInvalid(() => defineWorkflow(wf));
+    expect(defineWorkflow(wf)).toBe(wf);
+  });
+
+  it("rejects nesting beyond the depth bound", () => {
+    const inner = (depth: number): unknown =>
+      depth === 0
+        ? { id: "b", agent: "y", produces: { name: "two" }, prompt: () => "b" }
+        : {
+            id: `loop${depth}`,
+            type: "loop" as const,
+            until: () => true,
+            maxIterations: 1,
+            steps: [inner(depth - 1)],
+          };
+    expectInvalid(() => defineWorkflow({ id: "w", steps: [inner(5) as never] }));
   });
 
   it("rejects duplicate ids across a loop and its body", () => {
@@ -253,7 +267,7 @@ describe("defineWorkflow", () => {
     expectInvalid(() => defineWorkflow(wf as never));
   });
 
-  it("rejects parallel nested inside a loop", () => {
+  it("accepts a parallel group nested inside a loop", () => {
     const wf = { id: "w", steps: [
       { id: "l", type: "loop" as const, until: () => true, maxIterations: 1, steps: [
         { id: "p", type: "parallel" as const, steps: [
@@ -261,7 +275,7 @@ describe("defineWorkflow", () => {
         ] },
       ] },
     ] };
-    expectInvalid(() => defineWorkflow(wf as never));
+    expect(defineWorkflow(wf)).toBe(wf);
   });
 
   it("rejects parallel nested inside a parallel group", () => {
@@ -638,8 +652,8 @@ describe("defineWorkflow commands", () => {
     );
   });
 
-  it("still rejects nested loops and parallels", () => {
-    expectInvalid(() =>
+  it("accepts nested loops in command workflows", () => {
+    expect(() =>
       defineWorkflow({
         id: "w",
         steps: [
@@ -660,7 +674,7 @@ describe("defineWorkflow commands", () => {
           },
         ],
       } as never),
-    );
+    ).not.toThrow();
   });
 });
 
@@ -939,8 +953,8 @@ describe("defineWorkflow verify nodes", () => {
     );
   });
 
-  it("rejects nested loops and parallels around a verify node", () => {
-    expectInvalid(() =>
+  it("accepts nested loops around a verify node", () => {
+    expect(() =>
       defineWorkflow({
         id: "w",
         steps: [
@@ -962,7 +976,7 @@ describe("defineWorkflow verify nodes", () => {
           },
         ],
       } as never),
-    );
+    ).not.toThrow();
   });
 
   it("rejects artifact collisions with earlier steps and within a loop", () => {

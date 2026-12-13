@@ -28,7 +28,9 @@ Failures tolerated by `continueOnError`, in execution order.
 
 > `optional` **loops?**: `Record`\<`string`, \{ `converged`: `boolean`; `iterations`: `number`; \}\>
 
-Per-loop status; a loop inside `forEach` is keyed `<forEachID>:<itemIndex>:<loopID>`.
+Per-loop status; a loop inside `forEach` is keyed
+`<forEachID>:<itemIndex>:<loopID>`, prefixed by outer item segments when
+nested deeper (for example `tasks[1]:checks:0:review`).
 
 ***
 
