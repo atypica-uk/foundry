@@ -34,7 +34,6 @@ Nothing specced — pick the next item from `Later`.
 | F5 | Run persistence, resumability and a workflow registry | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec); [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | — | L |
 | F7 | Declarative workflow authoring | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | — | L |
 | F8 | Pluggable artifact stores | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | H9 | M |
-| F30 | Isolated generated config supports skill directories and a trusted, opt-in extra-plugin extension point. [#200](https://github.com/atypica-uk/foundry/issues/200) | [Assay](https://github.com/atypica-uk/assay) integration; F25 | F16 | M |
 | S1 | Evals | [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | F1 | L |
 | S2 | CLI and bin (interfaces layer) | [progress-output design §2](superpowers/specs/2026-11-29-foundry-progress-output-design.md#2-scope); [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | F2 | L |
 | S3 | Docs site phase 2: hosted, search, versioning | [docs design §2](superpowers/specs/2026-11-29-foundry-docs-design.md#2-scope) | — | M |
@@ -137,6 +136,13 @@ Nothing specced — pick the next item from `Later`.
   applied last and cannot be overridden. Shipped in 0.2.13
   ([spec](superpowers/specs/2026-12-13-provider-adapter-settings.md);
   [#199](https://github.com/atypica-uk/foundry/issues/199)).
+- F30: Isolated skills and trusted extra plugins. `runtime.skills` mounts
+  validated host directories read-only and lists them in the generated config;
+  `runtime.extraPlugins` loads trusted image plugins under
+  `/opt/foundry/plugins/` with explicit guard/agent tool allowlists. Shipped in
+  0.2.14
+  ([spec](superpowers/specs/2026-12-13-isolated-skills-and-extra-plugins.md);
+  [#200](https://github.com/atypica-uk/foundry/issues/200)).
 - R5: Isolated image registry. `@atypica/foundry@0.2.6` pins
   `ghcr.io/atypica-uk/foundry-isolated@sha256:398b2bb2069c0706096fcfec72cd3270bc3d9d833537012392265035a3393125`.
   The release workflow builds multi-arch `linux/amd64`/`linux/arm64` images with
