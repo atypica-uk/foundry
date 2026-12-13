@@ -131,7 +131,9 @@ export function generateOpenCodeConfig(
     }
     providers[providerID] = {
       ...(route.canonical === undefined ? {} : { canonical: route.canonical }),
+      ...(route.package === undefined ? {} : { package: route.package }),
       settings: {
+        ...(route.settings ?? {}),
         baseURL: `http://127.0.0.1:4097/${providerID}`,
         apiKey: resolved.proxyToken,
       },

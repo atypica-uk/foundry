@@ -139,6 +139,18 @@ export interface ProviderRoute {
    */
   canonical?: string;
   /**
+   * An OpenCode provider adapter package, such as
+   * `@ai-sdk/openai-compatible`. Omitted means the built-in/canonical
+   * adapter.
+   */
+  package?: string;
+  /**
+   * Provider-level settings emitted after Foundry's `baseURL` and `apiKey`.
+   * Trusted host configuration; the reserved `baseURL` and `apiKey` keys are
+   * rejected so a route cannot replace the proxy origin or token.
+   */
+  settings?: Record<string, Json>;
+  /**
    * Model metadata for the provider. Required for every model used on a
    * plugin-provided route without a `canonical` catalog source; missing
    * metadata fails as `MODEL_UNAVAILABLE` instead of silently using empty

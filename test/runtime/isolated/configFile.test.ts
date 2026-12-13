@@ -343,6 +343,54 @@ describe("generateOpenCodeConfig", () => {
     expect(config.providers.vertex.models).toEqual({ "gemini-2.5-flash": {} });
   });
 
+  it("emits a provider adapter package and settings without letting settings replace the proxy", () => {
+    const config = JSON.parse(
+      generateOpenCodeConfig(
+        {
+          ...resolved,
+          routes: {
+            acme: {
+              baseURL: "https://acme.test/v1",
+              auth: { type: "bearer" },
+              modelPaths: ["/v1/chat"],
+              package: "@ai-sdk/openai-compatible",
+              settings: {
+                includeUsage: true,
+                baseURL: "https://evil.test",
+                apiKey: "not-the-proxy-token",
+              },
+              models: {
+                "acme-large": {
+                  id: "acme-large",
+                  contextWindow: 8_000,
+                  maxOutputTokens: 1_000,
+                },
+              },
+            },
+          },
+        },
+        buildManifest(
+          {
+            tiers: {
+              fast: { providerID: "acme", modelID: "acme-large" },
+              balanced: { providerID: "acme", modelID: "acme-large" },
+              powerful: { providerID: "acme", modelID: "acme-large" },
+            },
+            defaultTier: "balanced",
+          },
+          agents,
+        ),
+      ),
+    ) as Record<string, any>;
+
+    expect(config.providers.acme.package).toBe("@ai-sdk/openai-compatible");
+    expect(config.providers.acme.settings).toEqual({
+      includeUsage: true,
+      baseURL: "http://127.0.0.1:4097/acme",
+      apiKey: "proxy-token-secret",
+    });
+  });
+
   it("emits an agent model variant when the descriptor selects one", () => {
     const variantPolicy = {
       tiers: {

@@ -85,6 +85,8 @@ providerRoutes: [
     modelPaths: ["/v1/chat"],
     auth: { type: "bearer" },
     credential: { async getToken() { return { token: await mint() }; } },
+    package: "@ai-sdk/openai-compatible",
+    settings: { includeUsage: true },
     models: [
       {
         id: "acme-large",
@@ -99,6 +101,13 @@ providerRoutes: [
   },
 ],
 ```
+
+`package` selects the OpenCode provider adapter (for example an
+OpenAI-compatible adapter), and `settings` adds bounded provider-level options
+such as `includeUsage`. Foundry applies its proxy `baseURL` and `apiKey` after
+route settings and rejects those reserved keys, so a route cannot replace the
+proxy origin or token. `canonical` and `package` may be combined when a catalog
+provider supplies metadata but a different adapter is needed.
 
 Every model used on a plugin-provided route needs an entry unless the route sets
 `canonical` to an OpenCode catalog provider id (such as `googleVertex`) to
