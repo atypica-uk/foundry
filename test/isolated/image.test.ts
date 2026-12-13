@@ -91,6 +91,15 @@ beforeAll(() => {
     join(isolatedRoot, "src/plugins/guard/index.js"),
     join(buildRoot, "plugins/guard/index.js"),
   );
+  mkdirSync(join(buildRoot, "plugins/git-tools"), { recursive: true });
+  copyFileSync(
+    join(isolatedRoot, "src/plugins/git-tools/package.json"),
+    join(buildRoot, "plugins/git-tools/package.json"),
+  );
+  copyFileSync(
+    join(isolatedRoot, "src/plugins/git-tools/index.js"),
+    join(buildRoot, "plugins/git-tools/index.js"),
+  );
   mkdirSync(join(buildRoot, "plugins/broker"), { recursive: true });
   copyFileSync(
     join(isolatedRoot, "src/plugins/broker/package.json"),
@@ -105,6 +114,16 @@ beforeAll(() => {
     "-R",
     join(buildRoot, "plugins/guard"),
     join(imageRoot, "opt/foundry/plugins/guard"),
+  ]);
+  execFileSync("cp", [
+    "-R",
+    join(buildRoot, "git-tools"),
+    join(imageRoot, "opt/foundry/git-tools"),
+  ]);
+  execFileSync("cp", [
+    "-R",
+    join(buildRoot, "plugins/git-tools"),
+    join(imageRoot, "opt/foundry/plugins/git-tools"),
   ]);
   execFileSync("cp", [
     "-R",

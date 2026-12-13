@@ -399,6 +399,12 @@ workspace, generated config, curated config, server-password and control-token
 files, but never the proxy env-file. If the host is killed before reaping, clean
 up by the `foundry.instance` label and delete the IPC directory manually.
 
+**Git history tools.** `git_log`, `git_show`, `git_diff` and `git_blame` run
+inside the agent container against the read-only workspace. They are bounded,
+read-only, have no shell or egress, and the host never runs Git on the worktree.
+They reduce accidental writes; they are not a boundary against a compromised
+container.
+
 ### T14. Per-turn capability state tampering (isolated)
 
 The capability state file and control token are inside the agent's trust
@@ -540,6 +546,14 @@ least one brokered tool is configured, the token is mounted read-only and is
 absent from the generated config and agent environment, and the broker socket is
 removed when the executor closes.
 
+The first-party GitHub plugin follows the same model: its GitHub token lives
+only on the host, the origin is fixed to `api.github.com`, reads use a path
+allowlist, and writes require an explicit `writes.allow` entry plus an optional
+`authorize` callback. Its audit entry records method, path, status, duration,
+operation, authorization decision and byte counts, never the token or request or
+response bodies. The effective restriction is the GitHub token's own repository
+and permission scope.
+
 **Today:** accepted. Treat a brokered tool as trusted host code that intentionally
 extends the agent's reach. Give it the narrowest possible credentials and its own
 host-side allowlist, treat its output as untrusted prompt input, and prefer a
@@ -565,6 +579,40 @@ bearer token is not reusable against another project through this proxy.
 **Today:** accepted. Keep the ADC file, workload identity or metadata access on a
 trusted host, scope the service account narrowly, and treat the Vertex endpoint
 as a trusted model egress destination.
+
+### T20. IPC transport across daemon boundaries
+
+The host reaches the agent, control server and proxy through Unix sockets on a
+bind-mounted IPC directory. The Docker/Podman daemon must see that directory at
+the same path as the host. A sibling DinD sidecar or remote `DOCKER_HOST` that
+cannot see it rejects the bind mount before the container starts; a VM-backed
+runtime can share the path but fail to forward the container-created sockets.
+Both fail closed as `RUNTIME_BOOT_FAILED`; no partial trust domain starts.
+
+A shared IPC volume is trusted infrastructure; keep it inside the same host/user
+trust boundary. `runtime.ipcRoot` must be an absolute, existing directory
+outside the workspace. The planned exec-based relay (S8) carries the sockets
+over the Docker API, which is already the daemon boundary, and must keep the
+`FOUNDRY/1` handshake and per-instance tokens. Do not expose a TCP port for the
+transport.
+
+**Today:** supported on a local Linux daemon (and same-container privileged
+DinD); a sibling DinD with a shared volume can use `runtime.ipcRoot`. Sibling
+DinD without a shared volume, remote daemons without a shared path and Docker
+Desktop/Podman VMs are documented as unsupported; the manual topology probe
+reproduces the boundary.
+
+### T21. Model metadata (isolated)
+
+Model metadata is trusted host configuration. It supplies context and output
+limits, pricing, capabilities and variants for plugin-provided and unlisted
+providers through a provider route or `runtime.modelMetadata`. It is not a
+security boundary: a wrong or malicious entry can mis-size context, understate
+cost for budgets and telemetry, or advertise a variant the upstream rejects,
+and it cannot make a provider enforce any limit. Missing metadata for a custom
+provider fails closed as `MODEL_UNAVAILABLE`; it is never replaced by empty
+limits or pricing. Metadata never contains credentials and does not widen the
+proxy's model-path allowlist.
 
 ## 5. What Foundry does not protect against
 
@@ -770,6 +818,9 @@ Isolated mode:
 - **Daemon and image trust.** Docker/Podman, the registry, the image build and a
   caller-supplied image are trusted. The packaged image is pinned by digest; a
   custom image is never pulled.
+- **Daemon topology.** A shared IPC volume, a remote Docker API and a daemon
+  that can see the IPC directory are trusted. A daemon that cannot see it fails
+  closed at container start.
 - **Registry and image supply chain.** The packaged image is pinned by digest,
   but GHCR, the release workflow and the Dockerfile are trusted inputs. A
   compromised registry account or build can publish a malicious digest that a

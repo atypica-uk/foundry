@@ -25,7 +25,7 @@ export const PHASE1_DENIED_TOOLS: readonly string[] = [
   "pty",
 ];
 
-/** The file, search and shell tools isolated phase 1 permits. */
+/** The file, search, shell and read-only Git tools isolated phase 1 permits. */
 export const PHASE1_SAFE_TOOLS: readonly string[] = [
   "read",
   "write",
@@ -33,6 +33,10 @@ export const PHASE1_SAFE_TOOLS: readonly string[] = [
   "glob",
   "grep",
   "shell",
+  "git_log",
+  "git_show",
+  "git_diff",
+  "git_blame",
 ];
 
 /** An agent's effective tool allowlist and the phase-1 denials that override it. */

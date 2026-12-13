@@ -42,7 +42,7 @@ Validates and returns an `AgentDescriptor`; throws `FoundryError("INVALID_DESCRI
 
 ### model?
 
-> `optional` **model?**: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \}
+> `optional` **model?**: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \}
 
 ### name?
 

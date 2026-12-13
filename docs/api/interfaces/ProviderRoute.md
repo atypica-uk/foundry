@@ -26,6 +26,16 @@ The upstream base URL; http(s) only, without credentials, query or fragment.
 
 ***
 
+### canonical?
+
+> `optional` **canonical?**: `string`
+
+An OpenCode catalog provider id to inherit models and metadata from, such
+as `googleVertex`. When set, `models` is optional and the catalog supplies
+defaults; explicit entries still override individual models.
+
+***
+
 ### credential?
 
 > `optional` **credential?**: [`CredentialSource`](../type-aliases/CredentialSource.md)
@@ -39,6 +49,17 @@ Required when auth is not `none`; a static key or a refreshing source.
 > **modelPaths**: `string`[]
 
 The proxy model paths this route allows.
+
+***
+
+### models?
+
+> `optional` **models?**: [`ModelMetadata`](ModelMetadata.md)[]
+
+Model metadata for the provider. Required for every model used on a
+plugin-provided route without a `canonical` catalog source; missing
+metadata fails as `MODEL_UNAVAILABLE` instead of silently using empty
+limits or pricing.
 
 ***
 

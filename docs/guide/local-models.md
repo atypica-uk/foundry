@@ -132,9 +132,22 @@ minutes on a small local model; that is the model, not a hang.
   (typically `172.17.0.1`) while Ollama listens on `127.0.0.1` by default, so
   Ollama must listen on a reachable interface (for example
   `OLLAMA_HOST=0.0.0.0:11434` on a firewalled host) or bind the gateway address.
-  Remote Docker hosts need an address reachable from that host. Docker Desktop
-  and Podman VMs on macOS cannot run isolated mode because they do not forward
-  the container-created Unix sockets to the host.
+  Remote Docker hosts need an address reachable from that host. Isolated mode
+  also requires metadata for each used Ollama model, because there is no
+  bundled catalog:
+
+  ```ts
+  runtime: {
+    mode: "isolated",
+    proxy: { providerBaseURLs: { ollama: "http://host.docker.internal:11434" } },
+    modelMetadata: {
+      ollama: [{ id: "qwen3-coder:latest", contextWindow: 131_072, maxOutputTokens: 8_192 }],
+    },
+  },
+  ```
+
+  Docker Desktop and Podman VMs on macOS cannot run isolated mode because they
+  do not forward the container-created Unix sockets to the host.
 - **Cost budgets and cost usage** are not meaningful for a local model (`cost`
   is `0`); token, turn and duration budgets still apply. Do **not** set
   `maxCost: 0` to express "free": a zero cost limit trips immediately because

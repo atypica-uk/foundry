@@ -7,14 +7,19 @@ export type ModelTier = z.infer<typeof modelTierSchema>;
 
 export const modelRefSchema = z.union([
   z.strictObject({ tier: modelTierSchema }),
-  z.strictObject({ providerID: z.string().min(1), modelID: z.string().min(1) }),
+  z.strictObject({
+    providerID: z.string().min(1),
+    modelID: z.string().min(1),
+    variant: z.string().min(1).optional(),
+  }),
 ]);
-/** A model reference: a `tier` alias or an explicit `{ providerID, modelID }`. */
+/** A model reference: a `tier` alias or an explicit `{ providerID, modelID, variant? }`. */
 export type ModelRef = z.infer<typeof modelRefSchema>;
 
 const concreteModelSchema = z.strictObject({
   providerID: z.string().min(1),
   modelID: z.string().min(1),
+  variant: z.string().min(1).optional(),
 });
 /** A resolved concrete model (`{ providerID, modelID }`). */
 export type ConcreteModel = z.infer<typeof concreteModelSchema>;
@@ -55,6 +60,7 @@ export function resolveModels(
   return (Array.isArray(selected) ? selected : [selected]).map((m) => ({
     providerID: m.providerID,
     modelID: m.modelID,
+    ...(m.variant === undefined ? {} : { variant: m.variant }),
   }));
 }
 

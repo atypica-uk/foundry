@@ -80,6 +80,12 @@ describe("isToolDenied", () => {
     }
   });
 
+  it("allows the read-only Git tools", () => {
+    for (const tool of ["git_log", "git_show", "git_diff", "git_blame"]) {
+      expect(isToolDenied(tool), tool).toBe(false);
+    }
+  });
+
   it("permits only the safe file and shell tools", () => {
     for (const tool of ["read", "write", "edit", "glob", "grep", "shell"]) {
       expect(isToolDenied(tool), tool).toBe(false);

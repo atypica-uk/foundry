@@ -740,6 +740,32 @@ describe("startContainerSet", () => {
     expect(runner.count((args) => args[0] === "pull")).toBe(1);
   });
 
+  it("creates the IPC directory under the configured root", async () => {
+    const ipcRoot = realpathSync(
+      mkdtempSync(path.join("/tmp", "foundry-ipc-root-")),
+    );
+    const runner = new RecordingRunner();
+    const resolved = makeResolved({ ipcRoot });
+
+    let container: Awaited<ReturnType<typeof startContainerSet>> | undefined;
+    try {
+      container = await startContainerSet(
+        resolved,
+        makeManifest(),
+        "{}",
+        options(runner.run),
+      );
+      const relative = path.relative(ipcRoot, container.ipcDir);
+      expect(
+        relative === "" ||
+          (!relative.startsWith("..") && !path.isAbsolute(relative)),
+      ).toBe(true);
+    } finally {
+      await container?.close();
+      rmSync(ipcRoot, { recursive: true, force: true });
+    }
+  });
+
   it("tears down partial startup when the proxy fails to start", async () => {
     const runner = new RecordingRunner((args) =>
       args[0] === "run" && args.includes("foundry-abc123-proxy")

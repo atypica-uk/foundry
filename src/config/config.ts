@@ -1,7 +1,11 @@
 import type { AgentDescriptor } from "../descriptors/agent";
 import type { ModelPolicy } from "../descriptors/model";
 import type { ToolDescriptor } from "../descriptors/tool";
-import type { CredentialSource, FoundryPlugin } from "../plugins/contract";
+import type {
+  CredentialSource,
+  FoundryPlugin,
+  ModelMetadata,
+} from "../plugins/contract";
 import type { RetryConfig } from "../runtime/resilience";
 
 /** The isolated workspace path, optionally mounted read-only for review/audit runs. */
@@ -21,6 +25,12 @@ export interface IsolatedRuntimeOptions {
    * `image` values are never pulled. Defaults to true.
    */
   pull?: boolean;
+  /**
+   * Root directory for the isolated IPC directory. Use a path on a volume
+   * shared by the host process and a sibling Docker-in-Docker daemon. Must be
+   * an absolute, existing directory outside the workspace.
+   */
+  ipcRoot?: string;
   containerCommand?: string;
   /** The workspace path, or an object enabling a read-only mount. */
   workspace?: string | IsolatedWorkspaceOptions;
@@ -30,6 +40,13 @@ export interface IsolatedRuntimeOptions {
     providerBaseURLs?: Record<string, string>;
     credentials?: Record<string, string | CredentialSource>;
   };
+  /**
+   * Model metadata for plugin-provided routes and explicit unlisted providers,
+   * keyed by providerID. Entries override plugin route metadata for the same
+   * model id. Every model used on a provider without a built-in registry entry
+   * must have metadata.
+   */
+  modelMetadata?: Record<string, ModelMetadata[]>;
 }
 
 /** Options for the one-shot capture sandbox used by embedded and client modes. */

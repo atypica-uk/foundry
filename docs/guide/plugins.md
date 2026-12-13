@@ -70,6 +70,48 @@ An unsupported kind fails at `createFoundry`/config load with
 or container starts. A package that spans modes should export separate factories
 or an option that omits the unsupported sections.
 
+## Provider routes and model metadata
+
+A `ProviderRoute` points the isolated proxy at an upstream and carries its auth
+and credential. It may also declare `models` so the generated OpenCode config
+has real limits, pricing, capabilities and variants for a custom or
+plugin-provided provider:
+
+```ts
+providerRoutes: [
+  {
+    providerID: "acme",
+    baseURL: "https://api.acme.test/v1",
+    modelPaths: ["/v1/chat"],
+    auth: { type: "bearer" },
+    credential: { async getToken() { return { token: await mint() }; } },
+    models: [
+      {
+        id: "acme-large",
+        aliases: ["acme-large-latest"],
+        contextWindow: 200_000,
+        maxOutputTokens: 32_000,
+        pricing: { input: 3, output: 15 },
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        variants: [{ id: "fast", headers: { "x-mode": "fast" } }],
+      },
+    ],
+  },
+],
+```
+
+Every model used on a plugin-provided route needs an entry unless the route sets
+`canonical` to an OpenCode catalog provider id (such as `googleVertex`) to
+inherit the bundled catalog; a missing entry fails `createFoundry` with
+`MODEL_UNAVAILABLE` instead of silently using empty limits or pricing.
+`runtime.modelMetadata[providerID]` declares the same shape for an explicit
+unlisted provider and overrides plugin metadata by model id. Built-in providers
+keep the bundled OpenCode catalog unless you override an entry.
+First-party provider plugins should ship their metadata with the route. See
+[the runtime guide](runtime.md#model-metadata) for the field semantics and the
+[threat model](../security/threat-model.md#t21-model-metadata-isolated) for the
+trust boundary.
+
 ## Event sinks
 
 A sink is a synchronous, observer-only subscriber:
@@ -211,6 +253,51 @@ redirects against the allowlist, and returns bounded textual responses. Binary
 content is refused. The plugin declares its egress hosts/methods for auditing;
 the handler still runs as trusted host code.
 
+## First-party GitHub API tools
+
+[`@atypica/foundry-plugin-github`](https://github.com/atypica-uk/foundry-plugins/tree/main/packages/github)
+adds a host-side `github_api` brokered tool for isolated agents:
+
+```sh
+npm install @atypica/foundry-plugin-github
+```
+
+```ts
+import { github } from "@atypica/foundry-plugin-github";
+
+plugins: [
+  github({
+    token: process.env.GITHUB_TOKEN,
+    writes: {
+      allow: ["create_issue_comment", "create_pull_request_review"],
+    },
+  }),
+];
+```
+
+The token stays in the host process; the agent container remains on
+`--network none`. `token` accepts a static string or a refreshing `{ getToken }`
+source, and defaults to `GITHUB_TOKEN`. Reads are enabled by default for a fixed
+path allowlist on `api.github.com`: repositories, pull requests, issues,
+comments, reviews, files, commits, checks, contents, trees, labels, branches,
+actions runs, the authenticated user and search. `per_page` is capped at 100
+and each response is bounded.
+
+Writes are disabled unless named in `writes.allow`:
+`create_issue`, `update_issue`, `create_issue_comment`,
+`create_pull_request_review`, `add_labels`, `set_labels` and `remove_label`.
+`writes.authorize(request)` can deny a write before it reaches GitHub, and
+`audit(entry)` receives method, path, status, duration, operation,
+authorization decision and byte counts, but never the token or request/response
+bodies. Absolute URLs, non-GitHub hosts, redirects, oversized responses,
+timeouts and rate limits fail closed as tool errors.
+
+Agents must declare `github_api` in `tools`. The tool returns a JSON envelope
+with `status`, `data`, an optional `next` path and rate-limit headers. Treat
+repository content as untrusted prompt input and scope the GitHub token or App
+installation as narrowly as the workflow allows
+([threat model](../security/threat-model.md#t18-brokered-tools-isolated)).
+
 ## First-party OpenTelemetry exporter
 
 [`@atypica/foundry-plugin-opentelemetry`](https://github.com/atypica-uk/foundry-plugins/tree/main/packages/opentelemetry)
@@ -282,9 +369,12 @@ workload identity or the metadata server. `keyFilename` selects a service-accoun
 key, `scopes` defaults to cloud-platform, and `getToken` overrides the source.
 
 The route uses the regional or global endpoint, bearer auth, and model paths
-scoped to the configured project and location. The token is minted on the host,
-refreshed before expiry, and never enters the agent container, generated config
-or event stream; a failed or expired token is `MODEL_UNAVAILABLE`. Use a
+scoped to the configured project and location. It sets `canonical:
+"googleVertex"` so the generated config inherits OpenCode's bundled Vertex model
+metadata; pass `models` to override individual entries or `canonical: false`
+with explicit metadata. The token is minted on the host, refreshed before
+expiry, and never enters the agent container, generated config or event stream;
+a failed or expired token is `MODEL_UNAVAILABLE`. Use a
 dedicated service account with `roles/aiplatform.user` or narrower, because the
 cloud-platform scope is broad and IAM is the effective restriction. Provider
 routes are isolated-only

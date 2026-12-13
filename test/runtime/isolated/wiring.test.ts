@@ -2304,6 +2304,7 @@ describe("plugin provider routes and credential wiring", () => {
           modelPaths: ["/v1/chat"],
           auth: { type: "bearer" },
           credential: "acme-key",
+          models: [{ id: "m", contextWindow: 128_000, maxOutputTokens: 8_192 }],
         },
       ],
     });
@@ -2325,6 +2326,7 @@ describe("plugin provider routes and credential wiring", () => {
       baseURL: "https://acme.test/v1",
       auth: { type: "bearer" },
       modelPaths: ["/v1/chat"],
+      models: { m: { id: "m", contextWindow: 128_000, maxOutputTokens: 8_192 } },
     });
     expect(resolved?.credentials.acme).toBe("acme-key");
     await foundry.close();

@@ -7,7 +7,7 @@
     "node": ">=26.4"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.json && mkdir -p dist/plugins/guard dist/plugins/broker && cp src/guard/package.json dist/guard/package.json && cp src/plugins/guard/package.json dist/plugins/guard/package.json && cp src/plugins/guard/index.js dist/plugins/guard/index.js && cp src/plugins/broker/package.json dist/plugins/broker/package.json && cp src/plugins/broker/index.js dist/plugins/broker/index.js",
+    "build": "rm -rf dist && tsc -p tsconfig.json && mkdir -p dist/plugins/guard dist/plugins/git-tools dist/plugins/broker && cp src/guard/package.json dist/guard/package.json && cp src/plugins/guard/package.json dist/plugins/guard/package.json && cp src/plugins/guard/index.js dist/plugins/guard/index.js && cp src/plugins/git-tools/package.json dist/plugins/git-tools/package.json && cp src/plugins/git-tools/index.js dist/plugins/git-tools/index.js && cp src/plugins/broker/package.json dist/plugins/broker/package.json && cp src/plugins/broker/index.js dist/plugins/broker/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

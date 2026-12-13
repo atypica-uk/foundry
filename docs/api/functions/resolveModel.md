@@ -14,7 +14,7 @@ Resolves a `ModelRef` (or the policy default) to its first concrete `{ providerI
 
 ### ref
 
-\{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \} \| `undefined`
+\{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \} \| `undefined`
 
 ### policy
 
@@ -24,19 +24,19 @@ Resolves a `ModelRef` (or the policy default) to its first concrete `{ providerI
 
 #### tiers
 
-\{ `balanced`: \{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[]; `fast`: \{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[]; `powerful`: \{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[]; \} = `...`
+\{ `balanced`: \{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \} \| `object`[]; `fast`: \{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \} \| `object`[]; `powerful`: \{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \} \| `object`[]; \} = `...`
 
 #### tiers.balanced
 
-\{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[] = `tierModelsSchema`
+\{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \} \| `object`[] = `tierModelsSchema`
 
 #### tiers.fast
 
-\{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[] = `tierModelsSchema`
+\{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \} \| `object`[] = `tierModelsSchema`
 
 #### tiers.powerful
 
-\{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[] = `tierModelsSchema`
+\{ `modelID`: `string`; `providerID`: `string`; `variant?`: `string`; \} \| `object`[] = `tierModelsSchema`
 
 ## Returns
 
@@ -49,3 +49,7 @@ Resolves a `ModelRef` (or the policy default) to its first concrete `{ providerI
 ### providerID
 
 > **providerID**: `string`
+
+### variant?
+
+> `optional` **variant?**: `string`

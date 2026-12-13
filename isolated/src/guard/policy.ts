@@ -10,7 +10,18 @@ export const GUARD_MARKER = "foundry.guard.active";
 /** The root the isolated workspace is mounted at inside the agent container. */
 export const WORKSPACE_ROOT = "/workspace";
 
-const SAFE_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "glob", "grep", "shell"]);
+const SAFE_TOOLS: ReadonlySet<string> = new Set([
+  "read",
+  "write",
+  "edit",
+  "glob",
+  "grep",
+  "shell",
+  "git_log",
+  "git_show",
+  "git_diff",
+  "git_blame",
+]);
 
 const PATH_PERMISSION_ACTIONS: ReadonlySet<string> = new Set(["read", "write", "edit"]);
 

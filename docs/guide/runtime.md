@@ -29,6 +29,7 @@ type RuntimeOptions =
       mode: "isolated";
       image?: string;             // default: packaged GHCR digest, or foundry/isolated:dev in a source checkout
       pull?: boolean;             // pull the packaged default image when absent; default true
+      ipcRoot?: string;           // root for the IPC directory on a shared volume (sibling DinD)
       containerCommand?: string;
       workspace?: string | { path: string; readOnly?: boolean };
       labels?: Record<string, string>;
@@ -80,13 +81,45 @@ container runtime: Docker 20.10+ by default (for `host-gateway` support), or
 another CLI named by `containerCommand`. One container set is created per
 `Foundry` and starts lazily on the first run; concurrent runs share it.
 
-> **Platform requirement (Linux).** The host reaches the agent, control server
-> and proxy through Unix sockets that the containers create on a bind mount.
-> Docker Desktop and Podman machines run the containers inside a VM that does
-> not forward those container-created sockets back to the host, so readiness
-> fails with `RUNTIME_BOOT_FAILED`. Use a Linux Docker/Podman host (local or
-> remote) for isolated mode. Host-side repository capture in embedded/client
-> mode uses a one-shot container over stdout and does work with Docker Desktop.
+### Daemon topologies
+
+The host reaches the agent, control server and proxy through Unix sockets that
+the containers create on a bind-mounted IPC directory. The daemon must see that
+directory at the same path as the host, and the host must see the sockets.
+
+| Topology | Status |
+|---|---|
+| Local Linux Docker/Podman daemon on the same filesystem | Supported |
+| Same-container privileged DinD | Expected supported (shared filesystem) |
+| Sibling DinD with a shared IPC volume at the same path | Supported with `runtime.ipcRoot` (see below) |
+| Sibling DinD or remote `DOCKER_HOST` without a shared path | Not supported; container start fails |
+| Docker Desktop / Podman VM | Not supported; readiness fails (FUP-22) |
+
+The [topology probe](../../scripts/isolated-topology-spike.sh) and the manual
+`Topology spike` workflow reproduce the boundary; the
+[spike spec](../superpowers/specs/2026-12-12-isolated-transport-topologies.md)
+records the evidence and the S8 exec-relay design. Host-side repository capture
+in embedded/client mode uses a one-shot container over stdout and does work on
+Docker Desktop.
+
+### Shared-volume IPC root
+
+A sibling DinD sidecar can use isolated mode when the host process and the
+daemon share a volume at the same path. Set `runtime.ipcRoot` to a directory on
+that volume:
+
+```ts
+runtime: { mode: "isolated", ipcRoot: "/shared/foundry-ipc" }
+```
+
+The directory must be absolute, exist, be writable by the host user, be outside
+the workspace, and keep the socket paths short. The same path must be mounted
+into the daemon's containers; for example, a pod can mount an `emptyDir` into
+both the job container and the dind sidecar. The host creates a
+`foundry-ipc-*` subdirectory there, so the host and the containers see the
+server, control, proxy and broker sockets. This covers sibling DinD with a
+shared volume; remote daemons and VM-backed runtimes that do not share the
+filesystem still need the S8 exec relay.
 
 ```ts
 const foundry = await createFoundry({
@@ -99,11 +132,14 @@ const foundry = await createFoundry({
     // image: "foundry/isolated:dev",
     proxy: {
       credentials: { anthropic: process.env.ANTHROPIC_API_KEY! },
-      // Ollama and unlisted providers need a reachable route:
+      // Ollama and unlisted providers need a reachable route and metadata:
       // providerBaseURLs: { ollama: "http://host.docker.internal:11434" },
       // host.docker.internal works for a local Docker Desktop daemon; a remote
       // Docker host needs an address reachable from that host.
     },
+    // modelMetadata: {
+    //   ollama: [{ id: "llama3.2", contextWindow: 131_072, maxOutputTokens: 8_192 }],
+    // },
   },
 });
 ```
@@ -169,6 +205,15 @@ const foundry = await createFoundry({
   scripts against dependencies already present in the workspace, or a custom
   image for a repository that needs mise or a network install.
 
+### Git history tools
+
+Isolated agents may declare four read-only Git tools in `tools`: `git_log`,
+`git_show`, `git_diff` and `git_blame`. They run `git` inside the agent
+container against the mounted workspace; the host never runs Git on the
+worktree. Output and time are bounded, there is no shell, and the tools never
+write the index, worktree or history. Use them instead of granting `shell` for
+history inspection. They are denied unless an agent declares them.
+
 ### Credentials and provider routes
 
 Provider credentials are **static API keys or a host-side `CredentialSource`**,
@@ -216,9 +261,10 @@ stopping the executor. A source without `expiresAt` is treated as static for the
 run. Static strings keep their current behaviour.
 
 `ollama` requires an explicit `proxy.providerBaseURLs.ollama` route or a plugin
-route and usually has no key. Any other provider ID needs a route and a
-credential. Overrides for known providers change only the upstream URL; their
-registry auth and model paths still apply. Base URLs must be `http`/`https`,
+route and usually has no key. It also needs `modelMetadata` for each used model
+because there is no bundled catalog for a local model. Any other provider ID
+needs a route and a credential. Overrides for known providers change only the
+upstream URL; their registry auth and model paths still apply. Base URLs must be `http`/`https`,
 with no embedded credentials, query or fragment.
 
 > **Custom route scope.** Ollama and unlisted providers use a `*` model-path
@@ -236,6 +282,72 @@ live in a mode-0600 credentials file in the executor-owned IPC directory,
 mounted only into the proxy; the agent's generated configuration contains the
 per-instance proxy token instead, so the agent can reach the proxy but never sees
 a provider credential.
+
+### Model metadata
+
+A plugin route or an unlisted provider declares model metadata so the
+generated OpenCode config has accurate limits, pricing, capabilities and
+variants instead of empty values:
+
+```ts
+providerRoutes: [
+  {
+    providerID: "acme",
+    baseURL: "https://api.acme.test/v1",
+    modelPaths: ["/v1/chat"],
+    auth: { type: "bearer" },
+    credential: process.env.ACME_API_KEY,
+    models: [
+      {
+        id: "acme-large",
+        name: "Acme Large",
+        aliases: ["acme-large-latest"],
+        contextWindow: 200_000,
+        maxOutputTokens: 32_000,
+        pricing: {
+          input: 3,
+          output: 15,
+          cache: { read: 0.3, write: 3.75 },
+        },
+        capabilities: {
+          tools: true,
+          input: ["text", "image"],
+          output: ["text"],
+          reasoning: { supported: true, effort: ["low", "high"] },
+        },
+        variants: [{ id: "fast", headers: { "x-mode": "fast" } }],
+      },
+    ],
+  },
+],
+```
+
+The same shape works for an explicit custom route through
+`runtime.modelMetadata[providerID]`, and a runtime entry replaces a plugin entry
+for the same model id. Metadata is required for every model used on a
+plugin-provided or unlisted provider without a `canonical` catalog source; a
+missing entry fails `createFoundry` with `MODEL_UNAVAILABLE` naming the provider
+and model. A plugin route may set `canonical` to an OpenCode catalog provider id
+(such as `googleVertex`) to inherit the bundled catalog instead of listing every
+model. Built-in registry providers keep their bundled catalog and only need
+metadata when you want to override it.
+
+- `contextWindow`, `maxOutputTokens` and optional `maxInputTokens` feed the
+  runtime's context and output limits.
+- `pricing` is USD per million tokens; `tiers` adds context-size rates. Budgets
+  and usage use the declared pricing when the provider does not report cost.
+- `capabilities` declares tool support, input/output modalities, temperature
+  and reasoning effort or budgets.
+- `variants` adds selectable variants; set `variant` on an agent's `model` or a
+  per-run model override to choose one.
+- `aliases` are extra model ids exposed for the same upstream model. They are
+  emitted with an explicit `modelID` mapping, so agents may reference either
+  name.
+- Unknown keys, incompatible limits, duplicate ids or aliases, duplicate
+  variants and non-ascending pricing tiers fail with `INVALID_DESCRIPTOR`.
+
+Metadata is trusted configuration, not a security boundary. See the
+[threat model](../security/threat-model.md#t21-model-metadata-isolated).
 
 ### Brokered tools
 
@@ -322,7 +434,8 @@ The agent container is the boundary; the transports do not add egress:
 The guard plugin is defense-in-depth inside the container, not a second sandbox:
 
 - **Per-agent tool allowlist.** The read-only manifest grants only the tools the
-  agent requested from `read`, `write`, `edit`, `glob`, `grep` and `shell`.
+  agent requested from `read`, `write`, `edit`, `glob`, `grep`, `shell`,
+  `git_log`, `git_show`, `git_diff` and `git_blame`.
   There is no default tool set: an omitted or empty `tools` list grants nothing.
   Unknown and denied tools are never granted; a wildcard allowlist is rejected
   at creation.
@@ -373,7 +486,8 @@ declared, and everything else is denied.
   model's tool list; the guard denies their execution.
 
 This changed the default. Previously an agent that omitted `tools` got the full
-safe set (`read`, `write`, `edit`, `glob`, `grep`, `shell`), and an omitted or
+safe set (`read`, `write`, `edit`, `glob`, `grep`, `shell`, `git_log`,
+`git_show`, `git_diff`, `git_blame`), and an omitted or
 empty `permissions` list meant allow-all. Breaking configurations:
 
 - An agent that omits `tools` now has **no** executable tools in isolated mode;
@@ -875,9 +989,10 @@ as `VerifyDescriptor.model` for every verifier run in the node. The override is
 shape-validated at run time; availability is checked when the session switches
 model, and it is not part of the startup model list check. Tier refs keep their
 fallback list; an explicit `{ providerID, modelID }` bypasses the policy like an
-agent override. In isolated mode the model must already be configured through the
-policy or an agent descriptor, because the container manifest is built at
-startup.
+agent override. An explicit model or policy entry may also set `variant`; the
+variant must be declared in the provider's model metadata for a custom provider.
+In isolated mode the model must already be configured through the policy or an
+agent descriptor, because the container manifest is built at startup.
 
 A run can validate structured output with `RunInput.output`:
 
