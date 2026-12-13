@@ -43,7 +43,6 @@ Nothing specced — pick the next item from `Later`.
 | R3 | Re-evaluate the Node ≥ 26.4 floor when `@opencode/sdk` stops pulling `@opentui/core`; Foundry's own code still runs on Node 24. | FUP-23 / PR #116 | — | S |
 | R4 | Remove the Release workflow fallback once release-please fixes tagging for single-package Node repos with `include-component-in-tag: false` ([issue #1205](https://github.com/googleapis/release-please-action/issues/1205)). | PR #124 | — | S |
 | F19 | Enforce brokered-tool `egress` and host resource isolation with a broker sidecar instead of arbitrary host handlers; v1 declares egress but the handler is trusted host code. | [Plugin contract §7.4/§10.3](superpowers/specs/2026-12-07-plugin-contract-design.md); [#128](https://github.com/atypica-uk/foundry/issues/128) | F16 | L |
-| F24 | First-party GitHub API brokered-tool plugin: host-held token source, on-demand allowlisted REST reads, opt-in bounded writes (comments, reviews, issues, labels), audit, pagination and rate limits. Implementation is in [foundry-plugins#17](https://github.com/atypica-uk/foundry-plugins/pull/17) and green; the new-package npm bootstrap (`0.0.0` publish under `bootstrap`, then trusted publisher) is pending manual OTP, so PR #17 stays unmerged until then. | [#183](https://github.com/atypica-uk/foundry/issues/183); [Plugin contract §5.4/§10](superpowers/specs/2026-12-07-plugin-contract-design.md) | F16 | M |
 | S8 | Add an exec-based socket transport for isolated mode when the daemon cannot share the IPC directory (remote `DOCKER_HOST`, VM-backed runtimes, sibling DinD without a shared volume). The shared `runtime.ipcRoot` interim shipped in 0.2.7. | [S6 spec](superpowers/specs/2026-12-12-isolated-transport-topologies.md); [#131](https://github.com/atypica-uk/foundry/issues/131) | — | M |
 
 ## Before going public
@@ -100,6 +99,15 @@ Nothing specced — pick the next item from `Later`.
   ([spec](superpowers/specs/2026-12-12-model-metadata.md);
   [#186](https://github.com/atypica-uk/foundry/issues/186);
   [foundry-plugins#15](https://github.com/atypica-uk/foundry-plugins/pull/15)).
+- F24: First-party GitHub API brokered-tool plugin. `@atypica/foundry-plugin-github@0.1.0`
+  registers `github_api` with a host-held static or refreshing token, a fixed
+  `api.github.com` path allowlist for repository/PR/issue/review/check/search
+  reads, opt-in bounded writes for issues, comments, PR reviews and labels,
+  optional authorization and structured audit, and bounded pagination,
+  responses and time. Published with provenance; bootstrap and trusted
+  publisher configured
+  ([foundry-plugins#17](https://github.com/atypica-uk/foundry-plugins/pull/17);
+  [#183](https://github.com/atypica-uk/foundry/issues/183)).
 - R5: Isolated image registry. `@atypica/foundry@0.2.6` pins
   `ghcr.io/atypica-uk/foundry-isolated@sha256:398b2bb2069c0706096fcfec72cd3270bc3d9d833537012392265035a3393125`.
   The release workflow builds multi-arch `linux/amd64`/`linux/arm64` images with

@@ -546,6 +546,14 @@ least one brokered tool is configured, the token is mounted read-only and is
 absent from the generated config and agent environment, and the broker socket is
 removed when the executor closes.
 
+The first-party GitHub plugin follows the same model: its GitHub token lives
+only on the host, the origin is fixed to `api.github.com`, reads use a path
+allowlist, and writes require an explicit `writes.allow` entry plus an optional
+`authorize` callback. Its audit entry records method, path, status, duration,
+operation, authorization decision and byte counts, never the token or request or
+response bodies. The effective restriction is the GitHub token's own repository
+and permission scope.
+
 **Today:** accepted. Treat a brokered tool as trusted host code that intentionally
 extends the agent's reach. Give it the narrowest possible credentials and its own
 host-side allowlist, treat its output as untrusted prompt input, and prefer a

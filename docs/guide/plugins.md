@@ -253,6 +253,51 @@ redirects against the allowlist, and returns bounded textual responses. Binary
 content is refused. The plugin declares its egress hosts/methods for auditing;
 the handler still runs as trusted host code.
 
+## First-party GitHub API tools
+
+[`@atypica/foundry-plugin-github`](https://github.com/atypica-uk/foundry-plugins/tree/main/packages/github)
+adds a host-side `github_api` brokered tool for isolated agents:
+
+```sh
+npm install @atypica/foundry-plugin-github
+```
+
+```ts
+import { github } from "@atypica/foundry-plugin-github";
+
+plugins: [
+  github({
+    token: process.env.GITHUB_TOKEN,
+    writes: {
+      allow: ["create_issue_comment", "create_pull_request_review"],
+    },
+  }),
+];
+```
+
+The token stays in the host process; the agent container remains on
+`--network none`. `token` accepts a static string or a refreshing `{ getToken }`
+source, and defaults to `GITHUB_TOKEN`. Reads are enabled by default for a fixed
+path allowlist on `api.github.com`: repositories, pull requests, issues,
+comments, reviews, files, commits, checks, contents, trees, labels, branches,
+actions runs, the authenticated user and search. `per_page` is capped at 100
+and each response is bounded.
+
+Writes are disabled unless named in `writes.allow`:
+`create_issue`, `update_issue`, `create_issue_comment`,
+`create_pull_request_review`, `add_labels`, `set_labels` and `remove_label`.
+`writes.authorize(request)` can deny a write before it reaches GitHub, and
+`audit(entry)` receives method, path, status, duration, operation,
+authorization decision and byte counts, but never the token or request/response
+bodies. Absolute URLs, non-GitHub hosts, redirects, oversized responses,
+timeouts and rate limits fail closed as tool errors.
+
+Agents must declare `github_api` in `tools`. The tool returns a JSON envelope
+with `status`, `data`, an optional `next` path and rate-limit headers. Treat
+repository content as untrusted prompt input and scope the GitHub token or App
+installation as narrowly as the workflow allows
+([threat model](../security/threat-model.md#t18-brokered-tools-isolated)).
+
 ## First-party OpenTelemetry exporter
 
 [`@atypica/foundry-plugin-opentelemetry`](https://github.com/atypica-uk/foundry-plugins/tree/main/packages/opentelemetry)
