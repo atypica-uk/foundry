@@ -2,6 +2,13 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.11](https://github.com/atypica-uk/foundry/compare/v0.2.10...v0.2.11) (2026-12-13)
+
+
+### Features
+
+* add named model sets and per-step model selection ([#203](https://github.com/atypica-uk/foundry/issues/203)) ([8079c98](https://github.com/atypica-uk/foundry/commit/8079c9816170e84ba9390784c2f98a65707bbb4e))
+
 ## [0.2.10](https://github.com/atypica-uk/foundry/compare/v0.2.9...v0.2.10) (2026-12-13)
 
 
