@@ -64,6 +64,25 @@ describe("buildManifest", () => {
     expect(manifest.models.anthropic).toContain("claude-sonnet-4");
   });
 
+  it("allows tools from trusted extra plugins and records them in the manifest", () => {
+    const agent = defineAgent({
+      id: "worker",
+      description: "d",
+      system: "s",
+      tools: ["read", "security_scan"],
+    });
+    const manifest = buildManifest(
+      policy,
+      [agent],
+      [],
+      {},
+      ["security_scan", "security_scan"],
+    );
+
+    expect(manifest.agents.worker?.tools.allow).toEqual(["read", "security_scan"]);
+    expect(manifest.extraTools).toEqual(["security_scan"]);
+  });
+
   it("builds a per-agent entry that denies every tool when none are declared", () => {
     const agent = defineAgent({ id: "architect", description: "d", system: "s" });
     const manifest = buildManifest(policy, [agent]);

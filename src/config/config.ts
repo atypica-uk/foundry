@@ -47,6 +47,18 @@ export interface IsolatedRuntimeOptions {
    * must have metadata.
    */
   modelMetadata?: Record<string, ModelMetadata[]>;
+  /**
+   * Host skill directories mounted read-only into the agent container and
+   * exposed to OpenCode. Paths must be absolute, existing directories outside
+   * the workspace.
+   */
+  skills?: string[];
+  /**
+   * Trusted OpenCode plugins already present in a custom image. Paths must be
+   * under `/opt/foundry/plugins/`; `tools` lists the tool names the guard may
+   * allow. Opt-in and never pulled.
+   */
+  extraPlugins?: Array<{ path: string; tools?: string[] }>;
 }
 
 /** Options for the one-shot capture sandbox used by embedded and client modes. */

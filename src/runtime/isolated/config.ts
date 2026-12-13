@@ -117,6 +117,18 @@ export const PROVIDER_REGISTRY: Record<string, ProviderRegistryEntry> = Object.a
   } satisfies Record<string, ProviderRegistryEntry>,
 );
 
+/** One host skill directory and its read-only container target. */
+export interface ResolvedIsolatedSkill {
+  source: string;
+  target: string;
+}
+
+/** One trusted extra OpenCode plugin and the tool names the guard may allow. */
+export interface ResolvedIsolatedPlugin {
+  path: string;
+  tools: string[];
+}
+
 /** A resolved provider route used by the proxy and the generated config. */
 export interface ResolvedProviderRoute {
   baseURL: string;
@@ -157,6 +169,10 @@ export interface ResolvedIsolatedConfig {
   controlToken: string;
   /** The broker token; present only when brokered tools are configured. */
   brokerToken?: string;
+  /** Host skill directories mounted read-only into the agent container. */
+  skills?: ResolvedIsolatedSkill[];
+  /** Trusted extra OpenCode plugins already present in the image. */
+  extraPlugins?: ResolvedIsolatedPlugin[];
   routes: Record<string, ResolvedProviderRoute>;
   credentials: Record<string, string | CredentialSource>;
   containerName: string;
@@ -456,6 +472,143 @@ function resolveIpcRoot(value: unknown, workspace: string): string | undefined {
   return canonical;
 }
 
+const MAX_SKILLS = 16;
+const MAX_EXTRA_PLUGINS = 16;
+const MAX_EXTRA_PLUGIN_TOOLS = 64;
+const EXTRA_PLUGIN_ROOT = "/opt/foundry/plugins/";
+const BUILTIN_PLUGIN_PATHS: ReadonlySet<string> = new Set([
+  "/opt/foundry/plugins/guard",
+  "/opt/foundry/plugins/git-tools",
+  "/opt/foundry/plugins/broker",
+]);
+
+function resolveSkills(
+  value: unknown,
+  workspace: string,
+): ResolvedIsolatedSkill[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length === 0) {
+    invalid('Isolated runtime option "skills" must be a non-empty array of paths');
+  }
+  if (value.length > MAX_SKILLS) {
+    invalid(`Isolated runtime option "skills" must have at most ${MAX_SKILLS} entries`);
+  }
+  const seen = new Set<string>();
+  const skills: ResolvedIsolatedSkill[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string" || entry.trim() === "") {
+      invalid('Isolated runtime option "skills" entries must be non-empty strings');
+    }
+    if (!path.isAbsolute(entry)) {
+      invalid(`Isolated runtime skill path must be absolute: ${entry}`);
+    }
+    const resolved = path.resolve(entry);
+    let canonical: string;
+    try {
+      canonical = realpathSync(resolved);
+    } catch (error) {
+      invalid(`Isolated runtime skill path does not exist: ${entry}`, error);
+    }
+    let stats: ReturnType<typeof statSync>;
+    try {
+      stats = statSync(canonical);
+    } catch (error) {
+      invalid(`Isolated runtime skill path is not accessible: ${entry}`, error);
+    }
+    if (!stats.isDirectory()) {
+      invalid(`Isolated runtime skill path is not a directory: ${entry}`);
+    }
+    if (canonical === path.parse(canonical).root) {
+      invalid("Isolated runtime skill path must not be the filesystem root");
+    }
+    if (within(workspace, canonical) || within(canonical, workspace)) {
+      invalid("Isolated runtime skill paths must be outside the workspace");
+    }
+    try {
+      accessSync(canonical, constants.R_OK);
+    } catch (error) {
+      invalid(`Isolated runtime skill path is not readable: ${canonical}`, error);
+    }
+    if (seen.has(canonical)) {
+      invalid(`Isolated runtime skill path is duplicated: ${canonical}`);
+    }
+    seen.add(canonical);
+    skills.push({ source: canonical, target: `/opt/foundry/skills/${skills.length}` });
+  }
+  return skills;
+}
+
+function resolveExtraPlugins(value: unknown): ResolvedIsolatedPlugin[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length === 0) {
+    invalid('Isolated runtime option "extraPlugins" must be a non-empty array');
+  }
+  if (value.length > MAX_EXTRA_PLUGINS) {
+    invalid(
+      `Isolated runtime option "extraPlugins" must have at most ${MAX_EXTRA_PLUGINS} entries`,
+    );
+  }
+  const seen = new Set<string>();
+  const plugins: ResolvedIsolatedPlugin[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      invalid('Isolated runtime option "extraPlugins" entries must be objects');
+    }
+    const record = entry as Record<string, unknown>;
+    for (const key of Object.keys(record)) {
+      if (key !== "path" && key !== "tools") {
+        invalid(`Isolated runtime extra plugin has unknown key "${key}"`);
+      }
+    }
+    if (typeof record.path !== "string" || record.path.trim() === "") {
+      invalid('Isolated runtime extra plugin path must be a non-empty string');
+    }
+    if (
+      !path.posix.isAbsolute(record.path) ||
+      !record.path.startsWith(EXTRA_PLUGIN_ROOT) ||
+      record.path.includes("..") ||
+      /[\s\u0000-\u001f\u007f\\]/.test(record.path)
+    ) {
+      invalid(
+        `Isolated runtime extra plugin path must be under ${EXTRA_PLUGIN_ROOT}: ${record.path}`,
+      );
+    }
+    const pluginPath = path.posix.normalize(record.path).replace(/\/+$/, "");
+    if (pluginPath === EXTRA_PLUGIN_ROOT.slice(0, -1) || BUILTIN_PLUGIN_PATHS.has(pluginPath)) {
+      invalid(`Isolated runtime extra plugin path is reserved: ${record.path}`);
+    }
+    if (seen.has(pluginPath)) {
+      invalid(`Isolated runtime extra plugin path is duplicated: ${pluginPath}`);
+    }
+    seen.add(pluginPath);
+    let tools: string[] = [];
+    if (record.tools !== undefined) {
+      if (!Array.isArray(record.tools) || record.tools.length === 0) {
+        invalid(`Isolated runtime extra plugin "${pluginPath}" tools must be a non-empty array`);
+      }
+      const names = new Set<string>();
+      for (const tool of record.tools) {
+        if (typeof tool !== "string" || !/^[A-Za-z0-9_-]+$/.test(tool)) {
+          invalid(`Isolated runtime extra plugin "${pluginPath}" has an invalid tool name`);
+        }
+        if (names.has(tool)) {
+          invalid(`Isolated runtime extra plugin "${pluginPath}" has duplicate tool "${tool}"`);
+        }
+        names.add(tool);
+      }
+      tools = [...names];
+    }
+    plugins.push({ path: pluginPath, tools });
+  }
+  const totalTools = plugins.reduce((total, plugin) => total + plugin.tools.length, 0);
+  if (totalTools > MAX_EXTRA_PLUGIN_TOOLS) {
+    invalid(
+      `Isolated runtime extra plugin tools must total at most ${MAX_EXTRA_PLUGIN_TOOLS} names`,
+    );
+  }
+  return plugins;
+}
+
 function credentialFor(
   providerID: string,
   explicit: Record<string, unknown>,
@@ -636,6 +789,8 @@ export function resolveIsolatedConfig(
   const workspaceReadOnly = workspaceOption.readOnly;
   const ipcRoot = resolveIpcRoot(options.ipcRoot, workspace);
   const labels = resolveLabels(options.labels);
+  const skills = resolveSkills(options.skills, workspace);
+  const extraPlugins = resolveExtraPlugins(options.extraPlugins);
   if (workspaceReadOnly) {
     for (const agent of agents) {
       const requested = agent.tools ?? [];
@@ -822,6 +977,8 @@ export function resolveIsolatedConfig(
     ...(brokeredTools.length === 0
       ? {}
       : { brokerToken: randomBytes(32).toString("base64url") }),
+    ...(skills === undefined ? {} : { skills }),
+    ...(extraPlugins === undefined ? {} : { extraPlugins }),
     routes,
     credentials,
     containerName: `foundry-${instanceID}-agent`,

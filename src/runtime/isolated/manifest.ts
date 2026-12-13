@@ -75,6 +75,8 @@ export interface AgentManifest {
   models: Record<string, string[]>;
   deniedTools: string[];
   brokeredTools?: BrokerManifestTool[];
+  /** Tool names provided by trusted extra OpenCode plugins. */
+  extraTools?: string[];
 }
 
 /** The tool names a brokered tool may appear under in guard events. */
@@ -160,9 +162,10 @@ function normalizePermissions(
 function allowlist(
   agent: AgentDescriptor,
   brokered: ReadonlyMap<string, readonly string[]>,
+  extraTools: readonly string[],
 ): AgentToolAllowlist {
   const denied = new Set(PHASE1_DENIED_TOOLS);
-  const safe = new Set(PHASE1_SAFE_TOOLS);
+  const safe = new Set([...PHASE1_SAFE_TOOLS, ...extraTools]);
   const requested = agent.tools ?? [];
   if (requested.includes("*")) {
     throw new FoundryError({
@@ -197,7 +200,9 @@ export function buildManifest(
   agents: readonly AgentDescriptor[],
   brokeredTools: readonly BrokeredTool[] = [],
   modelSets: ModelSets = {},
+  extraToolNames: readonly string[] = [],
 ): AgentManifest {
+  const extraTools = [...new Set(extraToolNames)];
   const models: Record<string, string[]> = Object.create(null);
   for (const model of modelCandidates(policy, agents, modelSets)) {
     const list = models[model.providerID] ?? [];
@@ -210,7 +215,7 @@ export function buildManifest(
   );
   const entries: Record<string, AgentManifestEntry> = Object.create(null);
   for (const agent of agents) {
-    const tools = allowlist(agent, brokeredAliases);
+    const tools = allowlist(agent, brokeredAliases, extraTools);
     entries[agent.id] = {
       id: agent.id,
       system: agent.system,
@@ -235,5 +240,6 @@ export function buildManifest(
             aliases: brokeredToolAliases(tool),
           })),
         }),
+    ...(extraTools.length === 0 ? {} : { extraTools }),
   };
 }
