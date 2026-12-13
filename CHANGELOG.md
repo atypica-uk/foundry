@@ -2,6 +2,13 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.14](https://github.com/atypica-uk/foundry/compare/v0.2.13...v0.2.14) (2026-12-13)
+
+
+### Features
+
+* add isolated skills and trusted extra plugins ([#209](https://github.com/atypica-uk/foundry/issues/209)) ([b931505](https://github.com/atypica-uk/foundry/commit/b9315050d4317f95a0cfb999b175964d8e2a2d6c))
+
 ## [0.2.13](https://github.com/atypica-uk/foundry/compare/v0.2.12...v0.2.13) (2026-12-13)
 
 
