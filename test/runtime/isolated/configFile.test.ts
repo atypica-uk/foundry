@@ -394,6 +394,45 @@ describe("generateOpenCodeConfig", () => {
     });
   });
 
+  it("routes Vertex Gemini through the proxy when the route allows v1beta1 paths", () => {
+    const config = JSON.parse(
+      generateOpenCodeConfig(
+        {
+          ...resolved,
+          routes: {
+            vertex: {
+              baseURL: "https://aiplatform.googleapis.com",
+              auth: { type: "bearer" },
+              modelPaths: [
+                "/v1beta1/projects/project-a/locations/global/publishers/*/models/*",
+              ],
+              canonical: "google-vertex",
+            },
+          },
+        },
+        buildManifest(
+          {
+            tiers: {
+              fast: { providerID: "vertex", modelID: "gemini-2.5-flash" },
+              balanced: { providerID: "vertex", modelID: "gemini-2.5-flash" },
+              powerful: { providerID: "vertex", modelID: "gemini-2.5-flash" },
+            },
+            defaultTier: "balanced",
+          },
+          agents,
+        ),
+      ),
+    ) as Record<string, any>;
+
+    expect(config.providers.vertex.settings).toEqual({ accessToken: "proxy-token-secret" });
+    expect(config.providers.vertex.models["gemini-2.5-flash"]).toEqual({
+      settings: {
+        baseURL:
+          "http://127.0.0.1:4097/vertex/v1beta1/projects/project-a/locations/global/publishers/google",
+      },
+    });
+  });
+
   it("emits a provider adapter package and settings without letting settings replace the proxy", () => {
     const config = JSON.parse(
       generateOpenCodeConfig(

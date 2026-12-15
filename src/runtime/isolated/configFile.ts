@@ -26,13 +26,14 @@ function vertexLocation(
   route: ResolvedProviderRoute,
 ): { project: string; location: string } | undefined {
   for (const pattern of route.modelPaths) {
-    const match = /^\/v1\/projects\/([^/]+)\/locations\/([^/]+)\//.exec(pattern);
+    const match = /^\/v1(?:beta1)?\/projects\/([^/]+)\/locations\/([^/]+)\//.exec(pattern);
     if (match !== null) return { project: match[1]!, location: match[2]! };
   }
   return undefined;
 }
 
 function vertexModelPrefix(
+  route: ResolvedProviderRoute,
   modelID: string,
   location: { project: string; location: string },
 ): string | undefined {
@@ -42,6 +43,14 @@ function vertexModelPrefix(
   }
   if (lowered.includes("mistral")) {
     return `/v1/projects/${location.project}/locations/${location.location}/publishers/mistralai/models`;
+  }
+  if (
+    lowered.includes("gemini") &&
+    route.modelPaths.some((path) =>
+      path.startsWith(`/v1beta1/projects/${location.project}/locations/${location.location}/`),
+    )
+  ) {
+    return `/v1beta1/projects/${location.project}/locations/${location.location}/publishers/google`;
   }
   return undefined;
 }
@@ -169,7 +178,7 @@ export function generateOpenCodeConfig(
     const providerModels = manifest.models[providerID] ?? [];
     if (vertex !== undefined) {
       for (const modelID of providerModels) {
-        const prefix = vertexModelPrefix(modelID, vertex);
+        const prefix = vertexModelPrefix(route, modelID, vertex);
         modelBaseURLs.set(modelID, prefix === undefined ? proxyBaseURL : `${proxyBaseURL}${prefix}`);
       }
     }
