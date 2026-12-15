@@ -11,11 +11,12 @@ const GIT_TOOLS_PLUGIN_PATH = "/opt/foundry/plugins/git-tools";
 const BROKER_PLUGIN_PATH = "/opt/foundry/plugins/broker";
 const PROXY_BASE_URL = "http://127.0.0.1:4097";
 
-function isVertexRoute(route: ResolvedProviderRoute): boolean {
+function isVertexRoute(providerID: string, route: ResolvedProviderRoute): boolean {
   const canonical =
     route.canonical === undefined ? undefined : normalizeCanonicalProviderID(route.canonical);
   const packageName = route.package ?? "";
   return (
+    providerID === "google-vertex" ||
     canonical === "google-vertex" ||
     packageName.startsWith("@opencode/ai/providers/google-vertex") ||
     packageName.startsWith("@ai-sdk/google-vertex")
@@ -173,7 +174,7 @@ export function generateOpenCodeConfig(
     const proxyBaseURL = `${PROXY_BASE_URL}/${providerID}`;
     const canonical =
       route.canonical === undefined ? undefined : normalizeCanonicalProviderID(route.canonical);
-    const vertex = isVertexRoute(route) ? vertexLocation(route) : undefined;
+    const vertex = isVertexRoute(providerID, route) ? vertexLocation(route) : undefined;
     const modelBaseURLs = new Map<string, string>();
     const providerModels = manifest.models[providerID] ?? [];
     if (vertex !== undefined) {
@@ -200,7 +201,7 @@ export function generateOpenCodeConfig(
       settings: {
         ...(route.settings ?? {}),
         ...(perModelBaseURL ? {} : { baseURL: proxyBaseURL }),
-        ...(isVertexRoute(route)
+        ...(isVertexRoute(providerID, route)
           ? { accessToken: resolved.proxyToken }
           : { apiKey: resolved.proxyToken }),
       },
