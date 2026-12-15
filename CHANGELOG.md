@@ -2,6 +2,13 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.16](https://github.com/atypica-uk/foundry/compare/v0.2.15...v0.2.16) (2026-12-15)
+
+
+### Bug Fixes
+
+* route Vertex Claude through isolated proxy ([#214](https://github.com/atypica-uk/foundry/issues/214)) ([f3e12fc](https://github.com/atypica-uk/foundry/commit/f3e12fcdfd561797ba4462a5badab11378f25fee))
+
 ## [0.2.15](https://github.com/atypica-uk/foundry/compare/v0.2.14...v0.2.15) (2026-12-13)
 
 
