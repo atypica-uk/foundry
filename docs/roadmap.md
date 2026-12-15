@@ -91,8 +91,8 @@ Nothing specced — pick the next item from `Later`.
   passes them to OpenCode, budgets/telemetry use declared pricing when the
   provider omits cost, and missing metadata for a custom provider fails
   `MODEL_UNAVAILABLE`. Routes may set `canonical` to inherit a bundled catalog;
-  the Vertex plugin 0.1.1 uses `googleVertex` and requires core ^0.2.9. Shipped
-  in 0.2.9
+  the Vertex plugin 0.1.1 uses the legacy `googleVertex` spelling (normalized to
+  `google-vertex`) and requires core ^0.2.9. Shipped in 0.2.9
   ([spec](superpowers/specs/2026-12-12-model-metadata.md);
   [#186](https://github.com/atypica-uk/foundry/issues/186);
   [foundry-plugins#15](https://github.com/atypica-uk/foundry-plugins/pull/15)).

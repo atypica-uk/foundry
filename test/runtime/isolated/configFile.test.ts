@@ -339,8 +339,59 @@ describe("generateOpenCodeConfig", () => {
       ),
     ) as Record<string, any>;
 
-    expect(config.providers.vertex.canonical).toBe("googleVertex");
+    expect(config.providers.vertex.canonical).toBe("google-vertex");
     expect(config.providers.vertex.models).toEqual({ "gemini-2.5-flash": {} });
+  });
+
+  it("routes Vertex Claude through the proxy with bearer auth and model base paths", () => {
+    const config = JSON.parse(
+      generateOpenCodeConfig(
+        {
+          ...resolved,
+          routes: {
+            vertex: {
+              baseURL: "https://aiplatform.googleapis.com",
+              auth: { type: "bearer" },
+              modelPaths: [
+                "/v1/projects/project-a/locations/global/publishers/*/models/*",
+              ],
+              canonical: "googleVertex",
+              models: {
+                "claude-sonnet-5-5@default": {
+                  id: "claude-sonnet-5-5@default",
+                  contextWindow: 1_000_000,
+                  maxOutputTokens: 128_000,
+                  variants: [{ id: "high", body: { output_config: { effort: "high" } } }],
+                },
+              },
+            },
+          },
+        },
+        buildManifest(
+          {
+            tiers: {
+              fast: { providerID: "vertex", modelID: "claude-sonnet-5-5@default" },
+              balanced: { providerID: "vertex", modelID: "claude-sonnet-5-5@default" },
+              powerful: { providerID: "vertex", modelID: "claude-sonnet-5-5@default" },
+            },
+            defaultTier: "balanced",
+          },
+          agents,
+        ),
+      ),
+    ) as Record<string, any>;
+
+    expect(config.providers.vertex.canonical).toBe("google-vertex");
+    expect(config.providers.vertex.settings).toEqual({
+      accessToken: "proxy-token-secret",
+    });
+    expect(config.providers.vertex.models["claude-sonnet-5-5@default"]).toMatchObject({
+      settings: {
+        baseURL:
+          "http://127.0.0.1:4097/vertex/v1/projects/project-a/locations/global/publishers/anthropic/models",
+      },
+      variants: [{ id: "high", body: { output_config: { effort: "high" } } }],
+    });
   });
 
   it("emits a provider adapter package and settings without letting settings replace the proxy", () => {

@@ -334,7 +334,7 @@ for the same model id. Metadata is required for every model used on a
 plugin-provided or unlisted provider without a `canonical` catalog source; a
 missing entry fails `createFoundry` with `MODEL_UNAVAILABLE` naming the provider
 and model. A plugin route may set `canonical` to an OpenCode catalog provider id
-(such as `googleVertex`) to inherit the bundled catalog instead of listing every
+(such as `google-vertex`) to inherit the bundled catalog instead of listing every
 model. Built-in registry providers keep their bundled catalog and only need
 metadata when you want to override it.
 

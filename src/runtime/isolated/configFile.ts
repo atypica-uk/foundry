@@ -1,10 +1,50 @@
 import type { ModelMetadata, ModelPricing } from "../../plugins/contract";
-import type { ResolvedIsolatedConfig } from "./config";
+import {
+  normalizeCanonicalProviderID,
+  type ResolvedIsolatedConfig,
+  type ResolvedProviderRoute,
+} from "./config";
 import type { AgentManifest } from "./manifest";
 
 const GUARD_PLUGIN_PATH = "/opt/foundry/plugins/guard";
 const GIT_TOOLS_PLUGIN_PATH = "/opt/foundry/plugins/git-tools";
 const BROKER_PLUGIN_PATH = "/opt/foundry/plugins/broker";
+const PROXY_BASE_URL = "http://127.0.0.1:4097";
+
+function isVertexRoute(route: ResolvedProviderRoute): boolean {
+  const canonical =
+    route.canonical === undefined ? undefined : normalizeCanonicalProviderID(route.canonical);
+  const packageName = route.package ?? "";
+  return (
+    canonical === "google-vertex" ||
+    packageName.startsWith("@opencode/ai/providers/google-vertex") ||
+    packageName.startsWith("@ai-sdk/google-vertex")
+  );
+}
+
+function vertexLocation(
+  route: ResolvedProviderRoute,
+): { project: string; location: string } | undefined {
+  for (const pattern of route.modelPaths) {
+    const match = /^\/v1\/projects\/([^/]+)\/locations\/([^/]+)\//.exec(pattern);
+    if (match !== null) return { project: match[1]!, location: match[2]! };
+  }
+  return undefined;
+}
+
+function vertexModelPrefix(
+  modelID: string,
+  location: { project: string; location: string },
+): string | undefined {
+  const lowered = modelID.toLowerCase();
+  if (lowered.includes("claude")) {
+    return `/v1/projects/${location.project}/locations/${location.location}/publishers/anthropic/models`;
+  }
+  if (lowered.includes("mistral")) {
+    return `/v1/projects/${location.project}/locations/${location.location}/publishers/mistralai/models`;
+  }
+  return undefined;
+}
 
 /** The stable id the guard plugin exposes to readiness. */
 export const GUARD_PLUGIN_ID = "foundry.guard";
@@ -121,21 +161,39 @@ export function generateOpenCodeConfig(
   for (const providerID of Object.keys(resolved.routes)) {
     const route = resolved.routes[providerID]!;
     const lookup = metadataLookup(route.models);
+    const proxyBaseURL = `${PROXY_BASE_URL}/${providerID}`;
+    const canonical =
+      route.canonical === undefined ? undefined : normalizeCanonicalProviderID(route.canonical);
+    const vertex = isVertexRoute(route) ? vertexLocation(route) : undefined;
+    const modelBaseURLs = new Map<string, string>();
+    const providerModels = manifest.models[providerID] ?? [];
+    if (vertex !== undefined) {
+      for (const modelID of providerModels) {
+        const prefix = vertexModelPrefix(modelID, vertex);
+        modelBaseURLs.set(modelID, prefix === undefined ? proxyBaseURL : `${proxyBaseURL}${prefix}`);
+      }
+    }
+    const perModelBaseURL = modelBaseURLs.size > 0;
     const models: Record<string, Record<string, unknown>> = Object.create(null);
-    for (const modelID of manifest.models[providerID] ?? []) {
+    for (const modelID of providerModels) {
       const metadata = lookup.get(modelID);
-      models[modelID] =
+      const configured =
         metadata === undefined
           ? {}
           : modelConfig(metadata, modelID === metadata.id ? undefined : metadata.id);
+      const baseURL = modelBaseURLs.get(modelID);
+      models[modelID] =
+        baseURL === undefined ? configured : { ...configured, settings: { baseURL } };
     }
     providers[providerID] = {
-      ...(route.canonical === undefined ? {} : { canonical: route.canonical }),
+      ...(canonical === undefined ? {} : { canonical }),
       ...(route.package === undefined ? {} : { package: route.package }),
       settings: {
         ...(route.settings ?? {}),
-        baseURL: `http://127.0.0.1:4097/${providerID}`,
-        apiKey: resolved.proxyToken,
+        ...(perModelBaseURL ? {} : { baseURL: proxyBaseURL }),
+        ...(isVertexRoute(route)
+          ? { accessToken: resolved.proxyToken }
+          : { apiKey: resolved.proxyToken }),
       },
       models,
     };
