@@ -129,6 +129,15 @@ export interface ResolvedIsolatedPlugin {
   tools: string[];
 }
 
+const CANONICAL_PROVIDER_ALIASES: Record<string, string> = {
+  googleVertex: "google-vertex",
+};
+
+/** Normalizes legacy OpenCode catalog provider ids to their current form. */
+export function normalizeCanonicalProviderID(providerID: string): string {
+  return CANONICAL_PROVIDER_ALIASES[providerID] ?? providerID;
+}
+
 /** A resolved provider route used by the proxy and the generated config. */
 export interface ResolvedProviderRoute {
   baseURL: string;
@@ -905,7 +914,7 @@ export function resolveIsolatedConfig(
         modelPaths: [...pluginRoute.modelPaths],
         ...(pluginRoute.canonical === undefined
           ? {}
-          : { canonical: pluginRoute.canonical }),
+          : { canonical: normalizeCanonicalProviderID(pluginRoute.canonical) }),
         ...(providerPackage === undefined ? {} : { package: providerPackage }),
         ...(providerSettings === undefined ? {} : { settings: providerSettings }),
         ...modelConfig,

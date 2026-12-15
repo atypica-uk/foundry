@@ -134,7 +134,7 @@ export interface ProviderRoute {
   credential?: CredentialSource;
   /**
    * An OpenCode catalog provider id to inherit models and metadata from, such
-   * as `googleVertex`. When set, `models` is optional and the catalog supplies
+   * as `google-vertex`. When set, `models` is optional and the catalog supplies
    * defaults; explicit entries still override individual models.
    */
   canonical?: string;

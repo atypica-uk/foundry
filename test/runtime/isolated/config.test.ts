@@ -994,7 +994,7 @@ describe("resolveIsolatedConfig", () => {
       baseURL: "https://vertex.test/v1",
       auth: { type: "bearer" },
       modelPaths: ["/v1/models/*"],
-      canonical: "googleVertex",
+      canonical: "google-vertex",
     });
   });
 

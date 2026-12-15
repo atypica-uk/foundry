@@ -110,7 +110,7 @@ proxy origin or token. `canonical` and `package` may be combined when a catalog
 provider supplies metadata but a different adapter is needed.
 
 Every model used on a plugin-provided route needs an entry unless the route sets
-`canonical` to an OpenCode catalog provider id (such as `googleVertex`) to
+`canonical` to an OpenCode catalog provider id (such as `google-vertex`) to
 inherit the bundled catalog; a missing entry fails `createFoundry` with
 `MODEL_UNAVAILABLE` instead of silently using empty limits or pricing.
 `runtime.modelMetadata[providerID]` declares the same shape for an explicit
@@ -387,9 +387,10 @@ key, `scopes` defaults to cloud-platform, and `getToken` overrides the source.
 
 The route uses the regional or global endpoint, bearer auth, and model paths
 scoped to the configured project and location. It sets `canonical:
-"googleVertex"` so the generated config inherits OpenCode's bundled Vertex model
+"google-vertex"` so the generated config inherits OpenCode's bundled Vertex model
 metadata; pass `models` to override individual entries or `canonical: false`
-with explicit metadata. The token is minted on the host, refreshed before
+with explicit metadata. The legacy `googleVertex` spelling is normalized to
+`google-vertex`. The token is minted on the host, refreshed before
 expiry, and never enters the agent container, generated config or event stream;
 a failed or expired token is `MODEL_UNAVAILABLE`. Use a
 dedicated service account with `roles/aiplatform.user` or narrower, because the
