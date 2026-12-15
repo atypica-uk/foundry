@@ -549,10 +549,16 @@ removed when the executor closes.
 The first-party GitHub plugin follows the same model: its GitHub token lives
 only on the host, the origin is fixed to `api.github.com`, reads use a path
 allowlist, and writes require an explicit `writes.allow` entry plus an optional
-`authorize` callback. Its audit entry records method, path, status, duration,
-operation, authorization decision and byte counts, never the token or request or
-response bodies. The effective restriction is the GitHub token's own repository
-and permission scope.
+`authorize` callback. An optional `policy(request, context)` callback evaluates
+every read and write with run/session/agent/call attribution and fails closed
+before any upstream fetch, allowing per-agent repository/path/method scopes.
+Its audit entry records run/session/agent/call identity, method, path, status,
+duration, operation, authorization and policy decisions and byte counts, never
+the token or request or response bodies. The first-party `http_get` plugin has
+matching per-hop `authorize(request, context)` and `audit(entry)` hooks; its
+global host allowlist and SSRF checks remain the outer invariant. For both
+plugins the effective restriction also includes the upstream credential scope
+(for GitHub, the token's own repository and permission scope).
 
 A workflow `tool` step calls the same host handler directly, without an agent
 turn. It is still trusted host code: the handler's own egress and credential

@@ -270,6 +270,14 @@ redirects against the allowlist, and returns bounded textual responses. Binary
 content is refused. The plugin declares its egress hosts/methods for auditing;
 the handler still runs as trusted host code.
 
+`authorize(request, context)` can narrow hosts per agent or stage. It runs after
+the exact host allowlist check and before DNS resolution or fetch on every
+redirect hop, receives the Foundry `BrokeredToolContext` (`agentID`,
+`sessionID`, `runID`, `callID`, `signal`), and fails closed unless it returns
+`true`. `audit(entry)` receives the same call attribution plus method, final URL
+and host, status, duration, response bytes, redirect count, policy decision and
+a short error label, never response bodies.
+
 ## First-party GitHub API tools
 
 [`@atypica/foundry-plugin-github`](https://github.com/atypica-uk/foundry-plugins/tree/main/packages/github)
@@ -303,11 +311,15 @@ and each response is bounded.
 Writes are disabled unless named in `writes.allow`:
 `create_issue`, `update_issue`, `create_issue_comment`,
 `create_pull_request_review`, `add_labels`, `set_labels` and `remove_label`.
-`writes.authorize(request)` can deny a write before it reaches GitHub, and
-`audit(entry)` receives method, path, status, duration, operation,
-authorization decision and byte counts, but never the token or request/response
-bodies. Absolute URLs, non-GitHub hosts, redirects, oversized responses,
-timeouts and rate limits fail closed as tool errors.
+`policy(request, context)` evaluates every read and write before
+`writes.authorize` or any upstream call, receiving canonical request details
+and the Foundry `BrokeredToolContext`; only an exact `true` allows and any other
+return or throw denies fail-closed. `writes.authorize(request, context)` can
+deny an enabled write before it reaches GitHub. `audit(entry)` receives
+run/session/agent/call attribution, method, path, status, duration, operation,
+authorization and policy decisions, and byte counts, but never the token or
+request/response bodies. Absolute URLs, non-GitHub hosts, redirects, oversized
+responses, timeouts and rate limits fail closed as tool errors.
 
 Agents must declare `github_api` in `tools`. The tool returns a JSON envelope
 with `status`, `data`, an optional `next` path and rate-limit headers. Treat
