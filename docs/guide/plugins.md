@@ -226,9 +226,10 @@ export async function run(input, context) {
   defaults to `runtime.broker.mode: "sidecar"` and rejects an execute-only tool
   with `INVALID_DESCRIPTOR` naming the tool; select `mode: "host"` only for the
   v1 compatibility path described below.
-- Brokered tool names must be unique within a plugin, must not duplicate or
-  shadow built-in/custom tools, and must be declared by the active agent's
-  `tools` list (within its capability set) before that agent can call them.
+- Brokered tool names must be unique within and across plugins, must not
+  duplicate or shadow built-in/custom tools, and must be declared by the active
+  agent's `tools` list (within its capability set) before that agent can call
+  them.
 - `sidecar.module` is an absolute regular file, at most 4 MiB, copied into the
   broker's read-only module directory as a self-contained ESM bundle. Relative
   or external imports that are not present in the image fail validation. The

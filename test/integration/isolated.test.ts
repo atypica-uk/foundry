@@ -2542,7 +2542,7 @@ export async function run() {
                 name: "docs_lookup",
                 description: "Hang the supervisor during cancellation.",
                 input: { type: "object" },
-                timeoutMs: 2_000,
+                timeoutMs: 10_000,
                 egress: { hosts: [`http://127.0.0.1:${port}`], methods: ["GET"] },
                 sidecar: { module: modulePath, export: "run" },
               },
@@ -2566,8 +2566,16 @@ export async function run() {
       void running.catch(() => undefined);
       await Promise.race([
         ready,
+        running.then(
+          () => {
+            throw new Error("workflow completed before the sidecar worker started");
+          },
+          (error: unknown) => {
+            throw error;
+          },
+        ),
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("worker did not start")), 15_000),
+          setTimeout(() => reject(new Error("worker did not start")), 20_000),
         ),
       ]);
       expect(foundry.instanceID).toBeTypeOf("string");
