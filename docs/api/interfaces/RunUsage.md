@@ -16,6 +16,14 @@ Token/cost usage for a run.
 
 ***
 
+### brokerEgressBytes?
+
+> `optional` **brokerEgressBytes?**: `number`
+
+Request plus response body bytes sent through the broker sidecar egress relay.
+
+***
+
 ### cacheReadTokens?
 
 > `optional` **cacheReadTokens?**: `number`

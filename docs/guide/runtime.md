@@ -37,6 +37,12 @@ type RuntimeOptions =
         providerBaseURLs?: Record<string, string>;
         credentials?: Record<string, string>;
       };
+      broker?: {
+        mode?: "sidecar" | "host"; // default "sidecar"; "host" is v1 compatibility
+        memoryMb?: number;         // default 512, 128..4096
+        cpus?: number;             // default 1, 0.25..4
+        pidsLimit?: number;        // default 256, 96..1024
+      };
     };
 
 interface HostCaptureOptions {
@@ -163,15 +169,17 @@ const foundry = await createFoundry({
   where the checkout must not change.
 - **Lifetime.** Containers, the network and the IPC directory are removed by
   `foundry.close()`, and on `SIGINT`/`SIGTERM`. An isolated `Foundry` also reaps
-  leftovers at startup: labelled containers and networks whose `foundry.owner`
-  PID is dead, and `foundry-ipc-*` directories whose recorded owner is dead or,
-  when no owner file exists, older than 24 hours. Reaping is best-effort. A hard
+  leftovers at startup: labelled containers (including the broker sidecar) and
+  networks whose `foundry.owner` PID is dead, and `foundry-ipc-*` or
+  `foundry-broker-*` directories whose recorded owner is dead or, when no owner
+  file exists, older than 24 hours. Reaping is best-effort. A hard
   kill (`SIGKILL`, crash or host reboot) can still leave labelled resources or an
   IPC directory behind until the next startup or manual cleanup; the IPC
   directory contains `proxy.env`, so do not leave it indefinitely.
 - **Instance ID, labels and standalone cleanup.** `foundry.instanceID` is
-  available after the isolated executor starts (and is `undefined` in embedded
-  or client mode). Add caller labels with `runtime.labels`; keys must not start
+  available after the isolated executor or broker sidecar runtime starts (and
+  is `undefined` in embedded or client mode). Add caller labels with
+  `runtime.labels`; keys must not start
   with `foundry.`. For a supervisor that cannot await `foundry.close()` — for
   example a watchdog in another process after the host is wedged — capture the
   instance ID and call the standalone, idempotent helper:
@@ -182,9 +190,10 @@ const foundry = await createFoundry({
   await removeIsolatedResources({ instanceID, containerCommand: "docker" });
   ```
 
-  It removes `foundry-<instanceID>-agent`, `foundry-<instanceID>-proxy`, the
-  matching network and the `foundry-ipc-<instanceID>-*` directory. It is
-  best-effort and does not check whether the owner process is still alive.
+  It removes `foundry-<instanceID>-agent`, `foundry-<instanceID>-proxy`,
+  `foundry-<instanceID>-broker`, the matching network and the
+  `foundry-ipc-<instanceID>-*` and `foundry-broker-<instanceID>-*` directories.
+  It is best-effort and does not check whether the owner process is still alive.
 - **Image.** The published package defaults to
   `ghcr.io/atypica-uk/foundry-isolated@sha256:...`; the digest is pinned in
   `src/isolated-image.json` and matches the package version. If the image is
@@ -357,27 +366,70 @@ Metadata is trusted configuration, not a security boundary. See the
 
 ### Brokered tools
 
-A plugin can add a **brokered tool**: a host-side handler the agent calls through
-an authenticated socket, without exposing credentials or network access to the
-agent container. The container stays on `--network none`; the only new interface
-is the broker socket next to the control and proxy sockets.
+A plugin can add a **brokered tool**: a capability the agent calls through an
+authenticated socket without exposing credentials or network access to the agent
+container. In isolated mode the default broker sidecar executes the handler as a
+self-contained ESM bundle in a networkless, resource-bounded container; legacy
+execute-only handlers run in the host process only with the explicit
+`runtime.broker.mode: "host"` compatibility opt-in.
 
-- The broker starts only when at least one brokered tool is configured. It
-  creates a per-instance `broker.sock` and `broker-token`; the token is mounted
-  read-only and never appears in the generated OpenCode config or the agent
-  environment.
+- The broker runtime is created lazily and independently of the agent/proxy
+  container lifecycle. It exists only when at least one brokered tool is
+  configured; tool-only workflows start the sidecar without starting an agent or
+  proxy container. It creates a per-instance `broker.sock` and `broker-token` for
+  the agent, and a separate broker IPC directory with the host-owned control and
+  egress sockets, copied module bundles, manifest and sidecar token.
+- The sidecar container (`foundry-<instance>-broker`) uses `--network none`, a
+  read-only root filesystem with no writable host bind mounts, `--cap-drop ALL`,
+  `no-new-privileges`, tmpfs `/tmp` and home, and `--memory`/`--memory-swap`,
+  `--cpus` and `--pids-limit` from `runtime.broker`. Modules, manifest, token and
+  sockets are mounted read-only. The supervisor validates each unique bundle
+  export at boot, spawns one fresh worker process group per call (up to 8
+  active), caps each worker's Node heap share of the container memory, and kills
+  worker groups with `SIGTERM` then `SIGKILL` on timeout/cancel/policy violation.
+  A host container-kill backstop removes the sidecar if cancellation is not
+  acknowledged within one second; control-channel loss fails active calls
+  `RUN_FAILED`, marks the broker unavailable for that `Foundry` instance, and
+  does not auto-restart it.
+- The host owns the sidecar control and egress Unix sockets. Control uses a
+  mutual `FOUNDRY/1` HMAC handshake with the per-instance sidecar token and
+  accepts one supervisor connection; additional connections are rejected.
+  Workers connect per HTTP request to `egress.sock` with a per-call egress token
+  that is valid for multiple requests during that call and rejected after
+  completion, cancellation, duplication or expiry.
+- `context.fetch` is enforced by the core egress relay: exact scheme/host/port
+  origins, allowed methods (default `GET`/`HEAD`), no HTTP downgrade, no
+  redirect following, TLS certificate/SNI validation, ignored/rewritten worker
+  `Host`, SSRF checks with a pinned validated DNS address per request, bounded
+  headers and bodies, and `maxEgressBytes` across all request plus response
+  bodies in the call. An omitted `egress` denies all network. Policy, token,
+  SSRF and byte/header violations fail the call authoritatively even if the
+  handler catches the error.
 - A brokered tool is callable only when the agent declares it in `tools` and the
   active capability set permits it. The host resolves the call against its
-  active-run map by session id and checks the declared set again.
-- Input, output and time are bounded; a handler throw, rejection or timeout
-  becomes a failed tool call. Calls are counted in `RunUsage.tools`.
+  active-run map by session id and checks the declared set again. Input, output
+  and time are bounded; a handler throw, rejection, timeout or invalid result
+  becomes a failed tool call. Calls are counted in `RunUsage.tools` and sidecar
+  request/response body bytes in optional `RunUsage.brokerEgressBytes`
+  (aggregated into workflow usage; budgets have no byte dimension).
 - The agent-side broker plugin reads a read-only tool manifest and registers the
-  tools with OpenCode. It contains no handler and no credential.
-- `egress` on a brokered tool is declarative in v1. The handler is trusted host
-  code and can use any client; first-party handlers enforce their own allowlist.
-  See the [threat model](../security/threat-model.md#t18-brokered-tools-isolated).
+  tools with OpenCode. It contains no handler and no credential. Sidecar options
+  are JSON, credentials are resolved/refreshed by a dedicated in-memory host
+  store and delivered only to the declaring tool's call worker, and no values are
+  written to the manifest, module files, argv or environment.
+- `runtime.broker.mode: "host"` is the explicit v1 compatibility path for
+  execute-only tools. It retains trusted host-side handlers with no enforced
+  `egress`, `maxEgressBytes` or hard cancellation and is removed before 1.0
+  (FUP-27). Sidecar handlers have no generic host callback bridge; declarative
+  policy hooks are a separate focused design (FUP-28). Changing the default to
+  sidecar is a breaking pre-1.0 change for execute-only plugins; publish sidecar
+  bundles or opt into host mode during migration. `runtime.broker` is rejected
+  in embedded and client modes, and custom images must include the broker role
+  (`FOUNDRY_ROLE=broker`).
 
-See the [plugins guide](plugins.md#brokered-tools) for the declaration shape.
+See the [plugins guide](plugins.md#brokered-tools) for the declaration shape and
+the [threat model](../security/threat-model.md#t18-brokered-tools-isolated) for
+the boundary and residual same-container trust assumptions.
 
 ### Skills and trusted plugins
 
@@ -463,10 +515,14 @@ The agent container is the boundary; the transports do not add egress:
   containers, so the proxy env-file is never visible to the agent. A candidate
   is skipped when its socket paths would exceed 100 bytes; startup tries the
   next root and fails closed if none fits.
-- Both containers use a read-only root filesystem, `--cap-drop ALL`,
+- The agent, proxy and (when brokered tools are configured) broker sidecar
+  containers use a read-only root filesystem, `--cap-drop ALL`,
   `no-new-privileges` and the host UID/GID; the agent also gets tmpfs for `/tmp`,
   its home and XDG directories, and `/run/foundry/state` for per-session
-  capability state. No host environment is passed to the agent.
+  capability state. No host environment is passed to the agent. The broker
+  sidecar gets only `/tmp` and a minimal home tmpfs, no host environment and no
+  writable host bind mount; its sockets, modules, manifest and token are mounted
+  read-only.
 
 ### Guards
 
@@ -951,7 +1007,8 @@ unsubscribe();
 ```
 
 `ExecutorEvent` covers the boot steps `image`, `reap`, `network`, `proxy`,
-`broker` (only when brokered tools are configured), `agent` and `readiness`:
+`broker` (only when brokered tools are configured; sidecar mode also validates
+the image role, control connection and module exports), `agent` and `readiness`:
 `executor.step.started` and
 `executor.step.completed` carry the step and duration, and
 `executor.step.failed` carries the `FoundryError` for the failed step. A

@@ -130,13 +130,20 @@ starts. Event sinks run synchronously in the host process in every mode, receive
 text deltas, tool input and results, artifacts and usage, and may export them
 anywhere the host can reach. A throwing sink is isolated to `onError`, cannot
 fail a run, and is closed with a bounded timeout. Provider routes and brokered
-tools are active in isolated mode and rejected in embedded/client. A brokered
-tool handler runs host-side with the caller's privileges and its own credentials
-and egress; the agent reaches it only through the authenticated broker socket
-and still has no network. The declared `egress` policy is not enforced against
-arbitrary host code in v1. Review and pin plugin packages; a plugin's own
-credentials, egress and export destinations are its trust decision, not a
-Foundry boundary.
+tools are active in isolated mode and rejected in embedded/client. In the
+default isolated sidecar mode a brokered tool handler runs as a self-contained
+ESM bundle in a networkless, read-only, resource-bounded broker container; a
+host-owned relay enforces its declared exact-origin/method `egress` policy,
+SSRF/DNS pinning, TLS validation and `maxEgressBytes`, and credentials are
+resolved/refreshed in a dedicated in-memory host store and passed only to the
+calling tool's worker. The agent reaches it only through the authenticated
+broker socket and still has no network. Explicit `runtime.broker.mode: "host"`
+keeps the v1 trusted host-process handler path, where declarative `egress` and
+`maxEgressBytes` are not enforced, cancellation is cooperative and the handler
+can reach anything the host can; it is removed before 1.0 (FUP-27). Review and
+pin plugin packages; sidecar bundles, the image and the container runtime are
+trusted code, and workers share the sidecar container as a per-call context
+boundary rather than a hostile multi-tenant boundary.
 
 In embedded and client modes, opt-in budgets and the usage record include
 descendant/subagent sessions when the host exposes a session list. Descendants
@@ -181,16 +188,29 @@ trust domain and may be repository code; a timeout or abort kills its process
 group inside the container best-effort without tearing down the shared executor.
 A command that escapes its process group is not guaranteed to be stopped; a
 successful command also leaves no process-group state behind. When brokered
-tools are configured, the host runs an authenticated broker on `broker.sock`
-with a per-instance token mounted read-only; the host resolves every call to an
-active run, re-checks the agent's declared tools and capabilities, and bounds
-input, output and time. The agent container stays on `--network none`; the
-handler and its credentials live on the host, and the declared `egress` policy
-is not enforced against arbitrary handler code in v1. Startup pulls the packaged
-digest-pinned image when it is absent (unless `runtime.pull` is false), never
-pulls a custom image, and fails closed with `RUNTIME_BOOT_FAILED` unless the
-guard, broker plugin (when
-active), agents, models and control health are ready.
+tools are configured, the host runs an authenticated agent-facing broker on
+`broker.sock` with a per-instance token mounted read-only; the host resolves
+every call to an active run, re-checks the agent's declared tools and
+capabilities, and bounds input, output and time. In the default sidecar mode
+handlers run in a separate networkless, read-only broker container with cgroup
+memory/CPU/PID limits, no writable host bind mounts, mutual control
+authentication, one accepted supervisor connection, a process-group worker per
+call with hard cancellation and a host container-kill backstop, and a
+host-owned egress relay that enforces exact origins/methods, SSRF/DNS pinning,
+TLS validation, byte/header caps and authoritative policy failures. The agent
+container stays on `--network none` and never sees the sidecar/relay sockets,
+manifest, modules or credentials. Sidecar options are non-secret JSON and
+credential values live only in host/per-call memory, never in sidecar files,
+argv, environment, agent container or core diagnostics/events; handler-authored
+output is untrusted plugin output and can still echo values. Brokered tools are
+optional; a tool-only workflow starts the broker runtime lazily without an agent
+or proxy container. Explicit `runtime.broker.mode: "host"` keeps the legacy
+host-handler model with its documented residuals.
+Startup pulls the packaged digest-pinned image when it is absent (unless
+`runtime.pull` is false), never pulls a custom image, and fails closed with
+`RUNTIME_BOOT_FAILED` unless the guard, broker plugin (when active), sidecar
+role/control/module validation (when sidecar mode is used), agents, models and
+control health are ready.
 
 The IPC directory must be visible to the daemon at the same path as the host. A
 sibling DinD sidecar can share a volume via `runtime.ipcRoot` (an absolute,
