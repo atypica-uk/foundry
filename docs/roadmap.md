@@ -77,7 +77,7 @@ L ≈ needs its own spec first.
   credential delivery, and additive `RunUsage.brokerEgressBytes`. Isolated mode
   defaults to sidecar with explicit `runtime.broker.mode: "host"` compatibility;
   FUP-24 closed, FUP-27/FUP-28 retained for host-mode removal and declarative
-  policy hooks. Implemented in #223
+  policy hooks. Implemented in the #224–#228 stack (final PR #228)
   ([design](superpowers/specs/2026-12-16-broker-sidecar-design.md);
   [issue #222](https://github.com/atypica-uk/foundry/issues/222)).
 - S6: Isolated daemon topology spike. The topology probe and manual workflow
