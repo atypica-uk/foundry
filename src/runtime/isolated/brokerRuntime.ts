@@ -1,11 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import path from "node:path";
 import type { BrokeredTool, CredentialSource } from "../../plugins/contract";
 import type { ToolResult } from "../../descriptors/tool";
 import {
   BROKER_DEFAULT_MAX_EGRESS_BYTES,
+  BROKER_DEFAULT_MAX_INPUT_BYTES,
   BROKER_DEFAULT_MAX_OUTPUT_BYTES,
   BROKER_MAX_TIMEOUT_MS,
   MAX_BROKER_INPUT_BYTES,
@@ -61,6 +62,7 @@ const DEFAULT_CANCEL_GRACE_MS = 1_000;
 const MAX_SIDECAR_MODULE_BYTES = 4 * 1024 * 1024;
 const HOST_CALL_FRAME_BYTES = 6 * MAX_BROKER_INPUT_BYTES + 192 * 1024;
 const HOST_RESULT_FRAME_BYTES = 6 * MAX_BROKER_OUTPUT_BYTES + 64 * 1024;
+const MAX_SMALL_CONTROL_FRAME_BYTES = 64 * 1024;
 const MAX_PROGRESS_BYTES = 4 * 1024;
 const MAX_ERROR_BYTES = 8 * 1024;
 const MAX_CONTROL_ID_LENGTH = 128;
@@ -239,12 +241,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function listenServer(server: Server, socketPath: string): Promise<void> {
+function listenServer(
+  server: Server,
+  socketPath: string,
+  onError: (error: Error) => void,
+): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const onError = (error: Error) => reject(error);
-    server.once("error", onError);
+    const onListenError = (error: Error) => reject(error);
+    server.once("error", onListenError);
     server.listen(socketPath, () => {
-      server.removeListener("error", onError);
+      server.removeListener("error", onListenError);
+      server.on("error", onError);
       resolve();
     });
   });
@@ -309,6 +316,13 @@ function attachControlFrames(
         onError(new Error("broker sidecar frame is not valid JSON"));
         return;
       }
+      if (
+        marker > MAX_SMALL_CONTROL_FRAME_BYTES &&
+        !(isRecord(parsed) && parsed.type === "result")
+      ) {
+        onError(new Error("broker sidecar control frame exceeds 64 KiB"));
+        return;
+      }
       onFrame(parsed);
     }
   });
@@ -362,6 +376,7 @@ class BrokerRuntimeController implements BrokerRuntime {
   private controlServer?: Server;
   private egressRelay?: RunningEgressRelay;
   private ipcDir?: string;
+  private sidecarStartAttempted = false;
   private sidecarContainerStarted = false;
   private controlReadyDeferred?: Deferred;
   private controlReady = false;
@@ -480,6 +495,13 @@ class BrokerRuntimeController implements BrokerRuntime {
         }
         let bytes: Buffer;
         try {
+          const info = statSync(sidecar.module);
+          if (!info.isFile()) {
+            throw new Error("not a regular file");
+          }
+          if (info.size > MAX_SIDECAR_MODULE_BYTES) {
+            throw new Error(`exceeds ${MAX_SIDECAR_MODULE_BYTES} bytes`);
+          }
           bytes = readFileSync(sidecar.module);
         } catch (error) {
           throw bootFailed(
@@ -533,7 +555,11 @@ class BrokerRuntimeController implements BrokerRuntime {
       this.controlServer = createServer((socket) => {
         void this.handleControlConnection(socket, token);
       });
-      await listenServer(this.controlServer, controlSocketPath);
+      await listenServer(this.controlServer, controlSocketPath, (error) => {
+        this.handleControlServerError(error);
+      });
+      chmodSync(controlSocketPath, 0o600);
+      this.sidecarStartAttempted = true;
       await mustRun(
         this.runner,
         this.brokerRunArgs({
@@ -711,6 +737,9 @@ class BrokerRuntimeController implements BrokerRuntime {
       socket.destroy();
       return;
     }
+    socket.on("error", (error) => {
+      this.handleControlSocketError(socket, error);
+    });
     this.pendingControlSockets.add(socket);
     socket.once("close", () => this.pendingControlSockets.delete(socket));
     const authenticated = await performMutualServerHandshake(socket, token, {
@@ -743,6 +772,25 @@ class BrokerRuntimeController implements BrokerRuntime {
       }
     });
     socket.resume();
+  }
+
+  private handleControlSocketError(socket: Socket, error: Error): void {
+    if (this.controlSocket !== socket) {
+      socket.destroy();
+      return;
+    }
+    this.controlSocket = undefined;
+    socket.destroy();
+    this.handleControlLoss(`Broker sidecar control connection failed: ${error.message}`);
+  }
+
+  private handleControlServerError(error: Error): void {
+    if (this.closing || this.cleaningUp) return;
+    const message = `Broker sidecar control server failed: ${error.message}`;
+    if (this.controlSocket !== undefined) this.controlSocket.destroy();
+    this.controlSocket = undefined;
+    this.controlReady = false;
+    this.handleControlLoss(message);
   }
 
   private handleControlFrame(value: unknown): void {
@@ -790,7 +838,9 @@ class BrokerRuntimeController implements BrokerRuntime {
       }
       const call = this.activeCalls.get(value.id);
       if (call === undefined || call.ended || call.settled) return;
-      call.progress(clipUtf8(value.status, MAX_PROGRESS_BYTES));
+      try {
+        call.progress(clipUtf8(value.status, MAX_PROGRESS_BYTES));
+      } catch {}
       return;
     }
     if (value.type === "result") {
@@ -1009,7 +1059,15 @@ class BrokerRuntimeController implements BrokerRuntime {
     if (Buffer.byteLength(line, "utf8") > HOST_CALL_FRAME_BYTES) return false;
     const socket = this.controlSocket;
     if (socket === undefined || socket.destroyed || socket.writableEnded) return false;
-    socket.write(line);
+    try {
+      socket.write(line, (error) => {
+        if (error !== null && error !== undefined) {
+          this.handleControlSocketError(socket, error);
+        }
+      });
+    } catch {
+      return false;
+    }
     return true;
   }
 
@@ -1031,15 +1089,43 @@ class BrokerRuntimeController implements BrokerRuntime {
     try {
       await this.start();
     } catch (error) {
-      throw error;
+      const message = clipUtf8(
+        error instanceof Error ? error.message : String(error),
+        4 * 1024,
+      );
+      throw runFailed(`Broker sidecar failed to start: ${message}`, error);
     }
     if (this.unavailableError !== undefined) throw this.unavailableError;
     if (this.closing) throw runFailed("Broker runtime is closed");
-    const tool = request.tool;
+    const tool = this.tools.find((candidate) => candidate.name === request.tool.name);
+    if (tool === undefined) {
+      throw runFailed(`Brokered tool "${request.tool.name}" is not configured`);
+    }
     const sidecar = tool.sidecar;
     if (sidecar === undefined) {
       throw runFailed(
         `Brokered tool "${tool.name}" has no sidecar descriptor in sidecar broker mode`,
+      );
+    }
+    if (!Object.hasOwn(request, "input") || request.input === undefined) {
+      throw runFailed(`Brokered tool "${tool.name}" input is missing`);
+    }
+    let serializedInput: string | undefined;
+    try {
+      serializedInput = JSON.stringify(request.input);
+    } catch (error) {
+      throw runFailed(`Brokered tool "${tool.name}" input is not serializable`, error);
+    }
+    if (serializedInput === undefined) {
+      throw runFailed(`Brokered tool "${tool.name}" input is not serializable`);
+    }
+    const maxInputBytes = Math.min(
+      tool.maxInputBytes ?? BROKER_DEFAULT_MAX_INPUT_BYTES,
+      MAX_BROKER_INPUT_BYTES,
+    );
+    if (Buffer.byteLength(serializedInput, "utf8") > maxInputBytes) {
+      throw runFailed(
+        `Brokered tool "${tool.name}" input exceeds ${maxInputBytes} bytes`,
       );
     }
     if (this.egressRelay === undefined) {
@@ -1241,8 +1327,9 @@ class BrokerRuntimeController implements BrokerRuntime {
     const relay = this.egressRelay;
     this.egressRelay = undefined;
     if (relay !== undefined) await relay.close().catch(() => undefined);
-    if (killContainer && this.sidecarContainerStarted) {
+    if (killContainer && (this.sidecarContainerStarted || this.sidecarStartAttempted)) {
       this.sidecarContainerStarted = false;
+      this.sidecarStartAttempted = false;
       await bestEffort(this.runner, ["rm", "-f", this.resolved.brokerName]);
     }
     const ipcDir = this.ipcDir;

@@ -17,6 +17,7 @@ fixed.
 | FUP-26 | Isolated Vertex base-path mapping covers Claude, Mistral and Gemini. Other Vertex families (MaaS chat/responses under `endpoints/openapi`, non-Gemini embeddings, tuned `endpoints/*` models) still fall back to the bare proxy base and are rejected by route allowlists; the plugin route also needs an `/endpoints/openapi/*` allowlist entry. | [foundry#213](https://github.com/atypica-uk/foundry/issues/213) | S |
 | FUP-27 | Remove the explicit `runtime.broker.mode: "host"` compatibility escape hatch for legacy execute-only brokered tools after first-party plugins ship sidecar bundles and the migration window closes before 1.0; host mode retains v1 arbitrary-host-handler egress/resource residuals. | H7a/F19 design `superpowers/specs/2026-12-16-broker-sidecar-design.md`; #128 | S |
 | FUP-28 | If serializable sidecar options cannot express a required brokered-tool policy/audit hook (for example first-party plugin callback options), design a narrowly typed declarative hook in a separate spec; do not add a generic host-callback bridge to sidecar handlers. | H7a/F19 design `superpowers/specs/2026-12-16-broker-sidecar-design.md`; #128 | M |
+| FUP-29 | Broker sidecar lifecycle polish: single-flight overlapping runtime cleanup between `markUnavailable`/`close`/startup failure, trim completed `seenCallIds` and termination records on very long-lived supervisors, and align sidecar worker error wording with host-mode v1 messages. | F19 PR #227 review | S |
 
 ## Closed
 

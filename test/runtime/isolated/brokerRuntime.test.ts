@@ -460,6 +460,7 @@ export async function run(input, context) {
         egress: { hosts: [`http://127.0.0.1:${port}`], methods: ["GET"] },
       },
     });
+    runtime.resolved.credentials = { TEST_PROVIDER: "provider-secret" } as never;
     const controller = new AbortController();
     const progress: string[] = [];
     const egress: number[] = [];
@@ -504,6 +505,19 @@ export async function run(input, context) {
     expect(args).toContain("--network");
     expect(args[args.indexOf("--network") + 1]).toBe("none");
     expect(args).toContain("--read-only");
+    expect(args[args.indexOf("--user") + 1]).toBe("1000:1000");
+    expect(valuesAfter(args, "--tmpfs")).toEqual([
+      "/tmp:rw,noexec,nosuid,size=64m",
+      "/home/foundry:rw,noexec,nosuid,size=16m,mode=1777",
+    ]);
+    expect(valuesAfter(args, "-e")).toEqual([
+      "FOUNDRY_ROLE=broker",
+      "FOUNDRY_BROKER_MANIFEST=/opt/foundry/broker/manifest.json",
+      "FOUNDRY_BROKER_TOKEN_FILE=/opt/foundry/broker-sidecar-token",
+      "FOUNDRY_BROKER_SOCKET_DIR=/run/foundry-broker",
+      "FOUNDRY_BROKER_MODULES_DIR=/opt/foundry/broker/modules",
+      "HOME=/home/foundry",
+    ]);
     expect(args).toContain("--cap-drop");
     expect(args[args.indexOf("--cap-drop") + 1]).toBe("ALL");
     expect(args).toContain("no-new-privileges");
@@ -517,6 +531,7 @@ export async function run(input, context) {
     expect(args.join(" ")).not.toContain("sidecar-token-secret");
     expect(args.join(" ")).not.toContain("--env-file");
     expect(args.join(" ")).not.toContain("broker-token-secret");
+    expect(args.join(" ")).not.toContain("provider-secret");
     expect(valuesAfter(args, "-e").join("\n")).not.toContain("secret");
     const snapshot = runtime.snapshots[0]!;
     expect(snapshot.controlSocket).toBe(true);
@@ -525,13 +540,52 @@ export async function run(input, context) {
     expect(snapshot.manifest).toContain('"source": "docs"');
     expect(snapshot.manifest).toContain('"workerHeapMb": 48');
     expect(Object.values(snapshot.modules).join("\n")).not.toContain("credential-secret");
+    expect(Object.values(snapshot.modules).join("\n")).not.toContain("provider-secret");
+    expect(snapshot.manifest).not.toContain("provider-secret");
     expect(Object.values(snapshot.mounts)).not.toContain(runtime.workspace);
     expect(snapshot.token).toBe("sidecar-token-secret");
+    const socketsDir = snapshot.mounts["/run/foundry-broker"]!;
+    const modulesDir = snapshot.mounts["/opt/foundry/broker/modules"]!;
+    const manifestPath = snapshot.mounts["/opt/foundry/broker/manifest.json"]!;
+    const tokenPath = snapshot.mounts["/opt/foundry/broker-sidecar-token"]!;
+    expect(statSync(socketsDir).mode & 0o777).toBe(0o700);
+    expect(statSync(modulesDir).mode & 0o777).toBe(0o700);
+    expect(statSync(path.join(socketsDir, "control.sock")).mode & 0o777).toBe(0o600);
+    expect(statSync(path.join(socketsDir, "egress.sock")).mode & 0o777).toBe(0o600);
+    expect(statSync(manifestPath).mode & 0o777).toBe(0o600);
+    expect(statSync(tokenPath).mode & 0o777).toBe(0o600);
+    for (const name of Object.keys(snapshot.modules)) {
+      expect(statSync(path.join(modulesDir, name)).mode & 0o777).toBe(0o600);
+    }
 
     await runtime.runtime.close();
     expect(runtime.removeCalls.some((call) => call.includes("foundry-abc123-broker"))).toBe(true);
     const socketsParent = path.dirname(snapshot.mounts["/run/foundry-broker"]!);
     expect(existsSync(socketsParent)).toBe(false);
+  });
+
+  it("rejects unconfigured tools and missing or oversized inputs before sending calls", async () => {
+    const runtime = new TestRuntime({ tool: { maxInputBytes: 100 } });
+    await runtime.runtime.start();
+    const base = invocation(runtime.tool).request;
+    await expect(
+      runtime.runtime.invokeSidecarTool({
+        ...base,
+        tool: { ...runtime.tool, name: "not_configured" },
+      }),
+    ).rejects.toMatchObject({ code: "RUN_FAILED", message: expect.stringMatching(/not configured/i) });
+    await expect(
+      runtime.runtime.invokeSidecarTool({ ...base, input: undefined }),
+    ).rejects.toMatchObject({ code: "RUN_FAILED", message: expect.stringMatching(/input is missing/i) });
+    await expect(
+      runtime.runtime.invokeSidecarTool({ ...base, input: { q: "x".repeat(200) } }),
+    ).rejects.toMatchObject({
+      code: "RUN_FAILED",
+      message: expect.stringMatching(/input exceeds 100 bytes/i),
+    });
+    expect(runtime.runCalls).toHaveLength(1);
+    const valid = await runtime.runtime.invokeSidecarTool(base);
+    expect(valid.result.content).toContain('"q":"hi"');
   });
 
   it("streams request bodies over context.fetch and fails closed on oversized egress headers", async () => {
@@ -598,7 +652,10 @@ export async function run(input, context) {
 `;
     const headerRuntime = new TestRuntime({
       moduleCode: caughtModule,
-      tool: { egress: { hosts: [`http://127.0.0.1:${port}`], methods: ["GET"] } },
+      tool: {
+        egress: { hosts: [`http://127.0.0.1:${port}`], methods: ["GET"] },
+        maxInputBytes: 1_048_576,
+      },
     });
     const requestHeaderCall = invocation(headerRuntime.tool, {
       input: {
@@ -788,6 +845,48 @@ export async function run(input) {
     }
   });
 
+  it("fails calls and kills the sidecar without crashing on control transport errors", async () => {
+    for (const target of ["socket", "server"] as const) {
+      const runtime = new TestRuntime({
+        fakeSidecar: async (mounts, token) => {
+          const fake = await startFakeControl({ mounts, token, mode: "ignore-cancel" });
+          cleanups.push(async () => {
+            fake.socket.destroy();
+          });
+        },
+      });
+      await runtime.runtime.start();
+      const pending = runtime.runtime.invokeSidecarTool(
+        invocation(runtime.tool, { timeoutMs: 5_000 }).request,
+      );
+      pending.catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const internals = runtime.runtime as unknown as {
+        controlSocket?: Socket;
+        controlServer?: { emit(event: string, ...args: unknown[]): boolean };
+      };
+      if (target === "socket") {
+        const socket = internals.controlSocket;
+        expect(socket).toBeDefined();
+        socket!.emit("error", new Error("simulated control reset"));
+      } else {
+        const server = internals.controlServer;
+        expect(server).toBeDefined();
+        server!.emit("error", new Error("simulated control server failure"));
+      }
+      await expect(pending).rejects.toMatchObject({
+        code: "RUN_FAILED",
+        message: expect.stringMatching(/control (?:connection|server) failed|unavailable/i),
+      });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(runtime.removeCalls.some((call) => call.includes("foundry-abc123-broker"))).toBe(true);
+      await expect(
+        runtime.runtime.invokeSidecarTool(invocation(runtime.tool).request),
+      ).rejects.toMatchObject({ code: "RUN_FAILED" });
+      await runtime.runtime.close();
+    }
+  });
+
   it("fails boot on bundle validation errors and cleans up the sidecar resources", async () => {
     const runtime = new TestRuntime({
       moduleCode: `export const other = 1;`,
@@ -801,6 +900,43 @@ export async function run(input) {
       code: "RUNTIME_BOOT_FAILED",
     });
     expect(runtime.runCalls).toHaveLength(1);
+    await runtime.runtime.close();
+  });
+
+  it("maps cached sidecar startup failures to RUN_FAILED for calls while boot stays RUNTIME_BOOT_FAILED", async () => {
+    const runtime = new TestRuntime({ moduleCode: `export const other = 1;` });
+    const request = invocation(runtime.tool).request;
+    await expect(runtime.runtime.invokeSidecarTool(request)).rejects.toMatchObject({
+      code: "RUN_FAILED",
+      message: expect.stringMatching(/failed to start.*does not export function/is),
+    });
+    await expect(runtime.runtime.invokeSidecarTool(request)).rejects.toMatchObject({
+      code: "RUN_FAILED",
+      message: expect.stringMatching(/failed to start/i),
+    });
+    await expect(runtime.runtime.start()).rejects.toMatchObject({
+      code: "RUNTIME_BOOT_FAILED",
+    });
+    await expect(
+      runtime.runtime.attachAgentFrontend(path.join(runtime.root, "frontend.sock")),
+    ).rejects.toMatchObject({ code: "RUNTIME_BOOT_FAILED" });
+    expect(runtime.runCalls).toHaveLength(1);
+    expect(runtime.removeCalls.some((call) => call.includes("foundry-abc123-broker"))).toBe(true);
+    await runtime.runtime.close();
+  });
+
+  it("fails boot for missing sidecar modules and removes IPC resources", async () => {
+    const runtime = new TestRuntime();
+    rmSync(path.join(runtime.root, "handler.mjs"));
+    await expect(runtime.runtime.start()).rejects.toMatchObject({
+      code: "RUNTIME_BOOT_FAILED",
+      message: expect.stringMatching(/not readable/i),
+    });
+    expect(readdirSync(runtime.ipcRoot)).toEqual([]);
+    await expect(runtime.runtime.start()).rejects.toMatchObject({
+      code: "RUNTIME_BOOT_FAILED",
+    });
+    expect(runtime.runCalls).toHaveLength(0);
     await runtime.runtime.close();
   });
 
