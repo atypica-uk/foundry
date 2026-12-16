@@ -2183,6 +2183,7 @@ describeIntegration("isolated container integration", () => {
               credentials: { [providerName]: providerKey },
               providerBaseURLs: { [providerName]: `http://${stubName}:8080/v1` },
             },
+            broker: { mode: "host" },
           },
         },
         {

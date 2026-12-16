@@ -88,6 +88,10 @@ describe("reapOrphans", () => {
 
     try {
       const dead = makeIpcDir("foundry-ipc-dead", 999999);
+      const brokerDead = path.join(root, "foundry-broker-dead");
+      mkdirSync(path.join(brokerDead, "sockets"), { recursive: true });
+      writeFileSync(path.join(brokerDead, "broker-sidecar-token"), "token\n", { mode: 0o600 });
+      writeFileSync(path.join(brokerDead, "owner"), "999999\n", { mode: 0o600 });
       const live = makeIpcDir("foundry-ipc-live", 12345);
       const self = makeIpcDir("foundry-ipc-self", OWNER_PID);
       const old = makeIpcDir("foundry-ipc-old");
@@ -125,6 +129,7 @@ describe("reapOrphans", () => {
       const malformedReal = realpathSync(malformed);
       const oversizedReal = realpathSync(oversized);
       const deadReal = realpathSync(dead);
+      const brokerDeadReal = realpathSync(brokerDead);
 
       const result = await reapOrphans(
         new RecordingRunner().run,
@@ -134,9 +139,10 @@ describe("reapOrphans", () => {
       );
 
       expect(result.ipcDirs.sort()).toEqual(
-        [deadReal, oldReal, malformedReal, oversizedReal].sort(),
+        [deadReal, brokerDeadReal, oldReal, malformedReal, oversizedReal].sort(),
       );
       expect(existsSync(dead)).toBe(false);
+      expect(existsSync(brokerDead)).toBe(false);
       expect(existsSync(old)).toBe(false);
       expect(existsSync(malformed)).toBe(false);
       expect(existsSync(oversized)).toBe(false);

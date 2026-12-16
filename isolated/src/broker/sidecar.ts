@@ -86,6 +86,7 @@ interface WorkerEntry {
   state: "queued" | "active" | "done";
   completed: boolean;
   abortPromise?: Promise<boolean>;
+  cancelRequested?: boolean;
   closed: boolean;
 }
 
@@ -778,7 +779,7 @@ export async function runBrokerSidecar(
       active.delete(entry.id);
       calls.delete(entry.id);
       if (confirmed) {
-        if (reason === "cancel") {
+        if (reason === "cancel" || entry.cancelRequested === true) {
           write({ type: "cancelled", id: entry.id });
         } else {
           write({
@@ -817,7 +818,10 @@ export async function runBrokerSidecar(
       write({ type: "cancelled", id });
       return;
     }
-    if (entry.abortPromise !== undefined) return;
+    if (entry.abortPromise !== undefined) {
+      entry.cancelRequested = true;
+      return;
+    }
     void abortEntry(entry, "cancel");
   };
 

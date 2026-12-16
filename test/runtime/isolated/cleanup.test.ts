@@ -44,9 +44,11 @@ describe("removeIsolatedResources", () => {
     const root = makeRoot();
     const { command, log } = fakeDocker(root);
     const matching = path.join(root, "foundry-ipc-abc123-one");
+    const matchingBroker = path.join(root, "foundry-broker-abc123-one");
     const other = path.join(root, "foundry-ipc-def456-one");
     const outside = path.join(root, "outside");
     mkdirSync(matching);
+    mkdirSync(matchingBroker);
     mkdirSync(other);
     mkdirSync(outside);
     symlinkSync(outside, path.join(root, "foundry-ipc-abc123-link"));
@@ -60,10 +62,12 @@ describe("removeIsolatedResources", () => {
     expect(removed.containers).toEqual([
       "foundry-abc123-agent",
       "foundry-abc123-proxy",
+      "foundry-abc123-broker",
     ]);
     expect(removed.networks).toEqual(["foundry-abc123"]);
-    expect(removed.ipcDirs).toEqual([matching]);
+    expect(removed.ipcDirs.sort()).toEqual([matching, matchingBroker].sort());
     expect(existsSync(matching)).toBe(false);
+    expect(existsSync(matchingBroker)).toBe(false);
     expect(existsSync(other)).toBe(true);
     expect(existsSync(outside)).toBe(true);
 
@@ -71,6 +75,7 @@ describe("removeIsolatedResources", () => {
     expect(calls).toEqual([
       "rm -f foundry-abc123-agent",
       "rm -f foundry-abc123-proxy",
+      "rm -f foundry-abc123-broker",
       "network rm foundry-abc123",
     ]);
 

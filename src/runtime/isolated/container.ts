@@ -1,21 +1,23 @@
 import { randomBytes } from "node:crypto";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   chmodSync,
   mkdirSync,
-  mkdtempSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { GATE_OUTPUT_LIMIT_BYTES } from "../command";
 import { FoundryError, isFoundryError } from "../errors";
 import type { ResolvedIsolatedConfig } from "./config";
 import type { BrokeredTool, ExecutorEvent, ExecutorStep } from "../../plugins/contract";
+import {
+  createBrokerRuntime,
+  type BrokerRuntime,
+} from "./brokerRuntime";
 import {
   BROKER_MANIFEST_MOUNT,
   BROKER_SOCKET_NAME,
@@ -27,6 +29,21 @@ import {
   type RunningBrokerServer,
 } from "./broker";
 import { BROKER_PLUGIN_ID, GUARD_PLUGIN_ID } from "./configFile";
+import {
+  createContainerRunner,
+  DEFAULT_COMMAND_TIMEOUT_MS,
+  DEFAULT_PULL_TIMEOUT_MS,
+  withCommandTimeout,
+  type ContainerRunner,
+  type ContainerRunOptions,
+  type ContainerRunResult,
+} from "./containerRunner";
+import {
+  defaultIpcRoots,
+  IPC_DIRECTORY_PREFIX,
+  IPC_OWNER_FILE,
+  createIpcDirectory,
+} from "./ipc";
 import { createControlClient } from "./controlClient";
 import {
   resolveCredentialValues,
@@ -49,17 +66,21 @@ export const FOUNDRY_INSTANCE_LABEL = "foundry.instance";
 /** The label carrying the owning host process identifier. */
 export const FOUNDRY_OWNER_LABEL = "foundry.owner";
 
-/** The prefix for host IPC directories containing sockets and proxy secrets. */
-export const IPC_DIRECTORY_PREFIX = "foundry-ipc-";
-
-/** The file in each IPC directory that records the owning host PID. */
-export const IPC_OWNER_FILE = "owner";
-
-const MAX_UNIX_SOCKET_PATH_BYTES = 100;
+export { defaultIpcRoots, IPC_DIRECTORY_PREFIX, IPC_OWNER_FILE };
 
 const CREDENTIALS_SOCKET_DIR = "secrets";
 const CONTAINER_CREDENTIALS_FILE = "/run/foundry-secrets/credentials.json";
 const CREDENTIAL_RESOLUTION_TIMEOUT_MS = 30_000;
+
+export {
+  createContainerRunner,
+  DEFAULT_COMMAND_TIMEOUT_MS,
+  DEFAULT_PULL_TIMEOUT_MS,
+  withCommandTimeout,
+  type ContainerRunner,
+  type ContainerRunOptions,
+  type ContainerRunResult,
+} from "./containerRunner";
 
 /** The workspace mount and readiness directory inside the agent container. */
 export const CONTAINER_WORKSPACE = "/workspace";
@@ -91,35 +112,10 @@ export const READINESS_INTERVAL_MS = 100;
 /** The default readiness deadline. */
 export const READINESS_TIMEOUT_MS = 10_000;
 
-/** The default deadline for one container CLI invocation. */
-export const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
-
-/** The image pull deadline; pulls run outside the normal command timeout. */
-export const DEFAULT_PULL_TIMEOUT_MS = 300_000;
-
 const CONTROL_PROBE_TIMEOUT_MS = 1_000;
 
 const CONTAINER_UID_FALLBACK = 1000;
 const CONTAINER_GID_FALLBACK = 1000;
-const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
-
-/** Options for one injected container CLI invocation. */
-export interface ContainerRunOptions {
-  env?: Record<string, string>;
-}
-
-/** The captured result of one container CLI invocation. */
-export interface ContainerRunResult {
-  stdout: string;
-  stderr: string;
-  code: number;
-}
-
-/** The injected seam over the container CLI; failures are returned, not thrown. */
-export type ContainerRunner = (
-  args: readonly string[],
-  options?: ContainerRunOptions,
-) => Promise<ContainerRunResult>;
 
 /** The injected seam over command execution inside the agent container. */
 export type ContainerExec = (input: ExecInput) => Promise<ExecOutput>;
@@ -173,6 +169,8 @@ export interface ContainerSetOptions {
   brokeredTools?: readonly BrokeredTool[];
   /** The host's active-run map used to resolve brokered calls. */
   brokerSessions?: BrokerSessionRegistry;
+  /** The lazy sidecar broker runtime owned by the caller, when already created. */
+  brokerRuntime?: BrokerRuntime;
   onEvent?: (event: ExecutorEvent) => void;
 }
 
@@ -250,47 +248,6 @@ async function bestEffort(runner: ContainerRunner, args: readonly string[]): Pro
   } catch {
     return;
   }
-}
-
-/**
- * Creates the default container runner for a container CLI executable.
- *
- * Non-zero exits are returned as results; only process-level failures reject.
- */
-export function createContainerRunner(
-  command: string,
-  timeoutMs: number = DEFAULT_COMMAND_TIMEOUT_MS,
-): ContainerRunner {
-  return (args, options = {}) =>
-    new Promise<ContainerRunResult>((resolve, reject) => {
-      execFile(
-        command,
-        [...args],
-        {
-          encoding: "utf8",
-          maxBuffer: MAX_OUTPUT_BYTES,
-          killSignal: "SIGKILL",
-          ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}),
-          ...(options.env === undefined ? {} : { env: options.env }),
-        },
-        (error, stdout, stderr) => {
-          if (error === null) {
-            resolve({ stdout, stderr, code: 0 });
-            return;
-          }
-          if (error.killed) {
-            reject(new Error(`command timed out after ${timeoutMs}ms`));
-            return;
-          }
-          const code = (error as NodeJS.ErrnoException).code;
-          if (typeof code === "number") {
-            resolve({ stdout, stderr, code });
-            return;
-          }
-          reject(error);
-        },
-      );
-    });
 }
 
 interface ExecCapture {
@@ -556,51 +513,6 @@ function createContainerExec(resolved: ResolvedIsolatedConfig): ContainerExec {
     });
 }
 
-/**
- * Bounds every runner invocation with a deadline.
- *
- * A timeout rejects the call so `mustRun` can map it to `RUNTIME_BOOT_FAILED`
- * and startup/teardown can proceed instead of waiting forever.
- */
-export function withCommandTimeout(
-  runner: ContainerRunner,
-  timeoutMs: number,
-): ContainerRunner {
-  if (timeoutMs <= 0) return runner;
-  return (args, options) =>
-    new Promise<ContainerRunResult>((resolve, reject) => {
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        reject(new Error(`command timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
-      let pending: Promise<ContainerRunResult>;
-      try {
-        pending = runner(args, options);
-      } catch (error) {
-        settled = true;
-        clearTimeout(timer);
-        reject(error);
-        return;
-      }
-      pending.then(
-        (result) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          resolve(result);
-        },
-        (error: unknown) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          reject(error);
-        },
-      );
-    });
-}
-
 function processSignalSource(): SignalSource {
   return {
     on(signal, listener) {
@@ -641,100 +553,6 @@ function installSignals(
 function instanceID(networkName: string): string {
   const prefix = "foundry-";
   return networkName.startsWith(prefix) ? networkName.slice(prefix.length) : networkName;
-}
-
-function realDirectory(candidate: string | undefined): string | undefined {
-  if (candidate === undefined || candidate.trim() === "") return undefined;
-  try {
-    const real = realpathSync(path.resolve(candidate));
-    return statSync(real).isDirectory() ? real : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function isInside(child: string, parent: string): boolean {
-  return child === parent || child.startsWith(`${parent}${path.sep}`);
-}
-
-/** Returns candidate roots for IPC directories, preferring runtime and temp dirs. */
-export function defaultIpcRoots(): string[] {
-  const roots: Array<string | undefined> = [process.env.XDG_RUNTIME_DIR, process.env.TMPDIR];
-  try {
-    roots.push(tmpdir());
-  } catch {
-    roots.push(undefined);
-  }
-  roots.push("/var/tmp", "/tmp");
-  try {
-    roots.push(homedir());
-  } catch {
-    roots.push(undefined);
-  }
-  return roots.filter((root): root is string => root !== undefined && root.trim() !== "");
-}
-
-function createIpcDirectory(
-  workspace: string,
-  roots: readonly string[],
-  ownerPID: number,
-  instanceID: string,
-): string {
-  let workspaceReal: string;
-  try {
-    workspaceReal = realpathSync(workspace);
-  } catch (error) {
-    throw bootFailed(
-      `Workspace is not accessible for IPC isolation: ${workspace}`,
-      error,
-    );
-  }
-
-  const seen = new Set<string>();
-  for (const candidate of roots) {
-    const root = realDirectory(candidate);
-    if (root === undefined || seen.has(root)) continue;
-    seen.add(root);
-    if (isInside(root, workspaceReal)) continue;
-
-    let directory: string;
-    try {
-      directory = mkdtempSync(
-        path.join(root, `${IPC_DIRECTORY_PREFIX}${instanceID}-`),
-      );
-    } catch {
-      continue;
-    }
-
-    try {
-      const real = realpathSync(directory);
-      if (isInside(real, workspaceReal)) {
-        rmSync(directory, { recursive: true, force: true });
-        continue;
-      }
-      const socketPathLength = Math.max(
-        ...[SERVER_SOCKET_NAME, PROXY_SOCKET_NAME, CONTROL_SOCKET_NAME].map((name) =>
-          Buffer.byteLength(path.join(real, "sockets", name)),
-        ),
-      );
-      if (socketPathLength > MAX_UNIX_SOCKET_PATH_BYTES) {
-        rmSync(directory, { recursive: true, force: true });
-        continue;
-      }
-      chmodSync(real, 0o700);
-      const ownerFile = path.join(real, IPC_OWNER_FILE);
-      writeFileSync(`${ownerFile}.tmp`, `${ownerPID}\n`, { mode: 0o600 });
-      renameSync(`${ownerFile}.tmp`, ownerFile);
-      return real;
-    } catch {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  }
-
-  throw new FoundryError({
-    code: "INVALID_DESCRIPTOR",
-    message: `No IPC directory outside the workspace with a short enough socket path is available: ${workspaceReal}`,
-  });
 }
 
 function labelArgs(resolved: ResolvedIsolatedConfig, ownerPID: number): string[] {
@@ -1174,12 +992,16 @@ export async function startContainerSet(
   const ipcRoots =
     options.ipcRoots ??
     (resolved.ipcRoot === undefined ? defaultIpcRoots() : [resolved.ipcRoot]);
-  const ipcDir = createIpcDirectory(
-    resolved.workspace,
-    ipcRoots,
+  const ipcDir = createIpcDirectory({
+    workspace: resolved.workspace,
+    roots: ipcRoots,
     ownerPID,
-    resolved.instanceID,
-  );
+    instanceID: resolved.instanceID,
+    prefix: IPC_DIRECTORY_PREFIX,
+    socketPaths: [SERVER_SOCKET_NAME, PROXY_SOCKET_NAME, CONTROL_SOCKET_NAME].map((name) =>
+      path.join("sockets", name),
+    ),
+  });
   const socketsDir = path.join(ipcDir, "sockets");
   const configFile = path.join(ipcDir, "opencode.json");
   const curatedDir = path.join(ipcDir, "curated");
@@ -1193,6 +1015,7 @@ export async function startContainerSet(
   const controlProbe = options.controlProbe ?? defaultControlProbe;
   const brokeredTools = options.brokeredTools ?? [];
   const brokerActive = brokeredTools.length > 0;
+  const sidecarBroker = brokerActive && resolved.broker?.mode === "sidecar";
   const brokerTokenFile = path.join(ipcDir, "broker-token");
   const brokerManifestFile = path.join(ipcDir, "broker-tools.json");
   const brokerSocketPath = path.join(socketsDir, BROKER_SOCKET_NAME);
@@ -1202,6 +1025,8 @@ export async function startContainerSet(
 
   let closed: Promise<void> | undefined;
   let broker: RunningBrokerServer | undefined;
+  let sidecarRuntime: BrokerRuntime | undefined = options.brokerRuntime;
+  let ownsSidecarRuntime = false;
   let refresher: CredentialRefresher | undefined;
   let networkCreated = false;
   let removeSignals: (() => void) | undefined;
@@ -1224,6 +1049,11 @@ export async function startContainerSet(
       refresher = undefined;
       await broker?.close().catch(() => undefined);
       broker = undefined;
+      if (ownsSidecarRuntime) {
+        await sidecarRuntime?.close().catch(() => undefined);
+        sidecarRuntime = undefined;
+        ownsSidecarRuntime = false;
+      }
       await bestEffort(runner, ["rm", "-f", resolved.containerName]);
       await bestEffort(runner, ["rm", "-f", resolved.proxyName]);
       if (networkCreated) {
@@ -1331,12 +1161,31 @@ export async function startContainerSet(
     });
     if (brokerActive) {
       await runStep("broker", async () => {
-        broker = await startBrokerServer({
-          socketPath: brokerSocketPath,
-          token: resolved.brokerToken!,
-          tools: brokeredTools,
-          sessions: brokerSessions,
-        });
+        if (sidecarBroker) {
+          if (sidecarRuntime === undefined) {
+            sidecarRuntime = createBrokerRuntime({
+              resolved,
+              tools: brokeredTools,
+              sessions: brokerSessions,
+              runner,
+              pullRunner,
+              ownerPID,
+              uid,
+              gid,
+              commandTimeoutMs,
+              ipcRoots,
+            });
+            ownsSidecarRuntime = true;
+          }
+          broker = await sidecarRuntime.attachAgentFrontend(brokerSocketPath);
+        } else {
+          broker = await startBrokerServer({
+            socketPath: brokerSocketPath,
+            token: resolved.brokerToken!,
+            tools: brokeredTools,
+            sessions: brokerSessions,
+          });
+        }
         if (!statSync(brokerSocketPath).isSocket()) {
           throw bootFailed(`Broker socket did not appear: ${brokerSocketPath}`);
         }

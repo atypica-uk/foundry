@@ -172,6 +172,43 @@ describe("broker server", () => {
     ]);
   });
 
+  it("carries near-4 MiB results and clips handler progress and error text", async () => {
+    const maxContent = "a".repeat(4_194_304);
+    const tool: BrokeredTool = {
+      name: "large",
+      description: "d",
+      input: { type: "object" },
+      maxOutputBytes: 4_194_304,
+      execute: async (_input, context) => {
+        context.progress("p".repeat(10_000));
+        return { content: maxContent };
+      },
+    };
+    const failing: BrokeredTool = {
+      name: "failing",
+      description: "d",
+      input: { type: "object" },
+      execute: async () => {
+        throw new Error("e".repeat(10_000));
+      },
+    };
+    const { socketPath, token, sessions } = await setup([tool, failing]);
+    sessions.register("ses_1", { runID: "run_1", agentID: "worker", tools: ["large", "failing"] });
+    const { socket, frames } = await connect(socketPath, token);
+    send(socket, { type: "call", id: "call_large", tool: "large", input: {}, sessionID: "ses_1" });
+    const progress = await frames.next();
+    expect(progress.type).toBe("progress");
+    expect(Buffer.byteLength(String(progress.status), "utf8")).toBeLessThanOrEqual(4096);
+    const result = await frames.next();
+    expect(result.type).toBe("result");
+    expect((result.result as { content: string }).content).toHaveLength(4_194_304);
+
+    send(socket, { type: "call", id: "call_fail", tool: "failing", input: {}, sessionID: "ses_1" });
+    const failed = await frames.next();
+    expect(failed.type).toBe("error");
+    expect(Buffer.byteLength(String(failed.message), "utf8")).toBeLessThan(9_000);
+  });
+
   it("preserves an error result as a completed result", async () => {
     const tool: BrokeredTool = {
       name: "lookup",

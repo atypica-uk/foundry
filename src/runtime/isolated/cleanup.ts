@@ -1,12 +1,12 @@
 import { readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { FoundryError } from "../errors";
+import { createContainerRunner, type ContainerRunner } from "./containerRunner";
 import {
-  createContainerRunner,
+  BROKER_IPC_DIRECTORY_PREFIX,
   defaultIpcRoots,
   IPC_DIRECTORY_PREFIX,
-  type ContainerRunner,
-} from "./container";
+} from "./ipc";
 
 /** The default deadline for one cleanup command. */
 export const CLEANUP_COMMAND_TIMEOUT_MS = 30_000;
@@ -76,6 +76,7 @@ export async function removeIsolatedResources(
   const containers = [
     `foundry-${instanceID}-agent`,
     `foundry-${instanceID}-proxy`,
+    `foundry-${instanceID}-broker`,
   ];
   const networkName = `foundry-${instanceID}`;
   const removedContainers: string[] = [];
@@ -89,7 +90,10 @@ export async function removeIsolatedResources(
   }
 
   const removedIpcDirs: string[] = [];
-  const prefix = `${IPC_DIRECTORY_PREFIX}${instanceID}-`;
+  const prefixes = [
+    `${IPC_DIRECTORY_PREFIX}${instanceID}-`,
+    `${BROKER_IPC_DIRECTORY_PREFIX}${instanceID}-`,
+  ];
   for (const root of options.ipcRoots ?? defaultIpcRoots()) {
     let entries;
     try {
@@ -98,7 +102,12 @@ export async function removeIsolatedResources(
       continue;
     }
     for (const entry of entries) {
-      if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue;
+      if (
+        !entry.isDirectory() ||
+        !prefixes.some((prefix) => entry.name.startsWith(prefix))
+      ) {
+        continue;
+      }
       const target = path.join(root, entry.name);
       try {
         rmSync(target, { recursive: true, force: true });

@@ -33,7 +33,7 @@ const BROKER_CLIENT_GRACE_MS = 5_000;
 const BROKER_HANDSHAKE_TIMEOUT_MS = 5_000;
 
 /** The maximum accepted broker frame size. */
-const BROKER_MAX_FRAME_BYTES = 1_048_576 + 64 * 1024;
+const BROKER_MAX_FRAME_BYTES = 6 * 4_194_304 + 64 * 1024;
 
 /** One tool the host advertises through the read-only manifest. */
 export interface BrokerClientTool {
