@@ -200,7 +200,7 @@ const httpGet = definePlugin({
       },
       egress: { hosts: ["docs.example.com"], methods: ["GET"] },
       timeoutMs: 10_000,
-      maxEgressBytes: 256 * 1024,
+      maxEgressBytes: 1_048_576,
       sidecar: {
         module: "/opt/foundry-plugins/http-get/bundle.mjs",
         export: "run",

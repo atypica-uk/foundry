@@ -1124,7 +1124,6 @@ describeIntegration("isolated container integration", () => {
               credentials: { [providerName]: providerKey },
               providerBaseURLs: { [providerName]: `http://${stubName}:8080/v1` },
             },
-            broker: { mode: "host" },
           },
         },
         {
@@ -2191,6 +2190,7 @@ describeIntegration("isolated container integration", () => {
               credentials: { [providerName]: providerKey },
               providerBaseURLs: { [providerName]: `http://${stubName}:8080/v1` },
             },
+            broker: { mode: "host" },
           },
         },
         {
@@ -2299,7 +2299,7 @@ describeIntegration("isolated container integration", () => {
                   required: ["topic"],
                 },
                 egress: { hosts: [`http://127.0.0.1:${port}`], methods: ["GET"] },
-                maxEgressBytes: 256 * 1024,
+                maxEgressBytes: 1_048_576,
                 sidecar: {
                   module: modulePath,
                   export: "run",
