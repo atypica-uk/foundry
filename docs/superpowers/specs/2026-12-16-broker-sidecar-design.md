@@ -176,7 +176,11 @@ Validation rules:
   secret store.
 - `sidecar.credentials` keys match `^[A-Z][A-Z0-9_]*$` (at most 16 per tool).
   Values are non-empty static strings or the existing `CredentialSource`
-  object. Empty static values are rejected.
+  object, at most 4 KiB UTF-8 per resolved value and 64 KiB total per tool.
+  Empty, oversized or failing initial values are rejected (invalid static
+  values at descriptor validation; resolved/refreshed values at boot/call).
+  These bounds keep credentials within the control-frame budget and are
+  enforced on every resolution and refresh.
 - `egress.hosts` in sidecar mode are exact origins. A bare `host` is shorthand
   for `https://host` (port 443); `host:port` is shorthand for `https://host:port`;
   explicit `http://host[:port]` is required to permit plaintext. Userinfo, paths,
@@ -279,6 +283,12 @@ isolated sidecar mode.
   `RUN_FAILED` with a bounded cause (not an agent-session failure); no
   capability/session registration is required for this trusted path. Workflow
   tool steps in host mode keep calling `execute` directly.
+- Lazy broker startup is single-flight and terminal on failure for that
+  `Foundry` instance: if workflow-triggered startup fails, the bounded cause is
+  cached, the sidecar is cleaned up and all later brokered tool calls (agent or
+  workflow) fail `RUN_FAILED` until `Foundry.close()`; there is no retry loop.
+  An agent run whose executor boot step encounters that failure fails
+  `RUNTIME_BOOT_FAILED`.
 - `Foundry.close()` always closes the broker runtime when it was started, even
   if no executor/agent container ever started.
 
@@ -309,8 +319,14 @@ isolated sidecar mode.
   active workers at 8 across the instance and queues excess calls up to their
   deadline. Defaults (512 MiB, 1 CPU, 256 PIDs) leave headroom for the
   supervisor plus 8 Node workers; spawn failures (`EAGAIN`, OOM, missing
-  executable) fail the affected call `RUN_FAILED`. The supervisor does not
-  restart dead workers.
+  executable) fail the affected call `RUN_FAILED`. Each worker's Node heap cap
+  is derived from the shared sidecar budget as
+  `min(64, max(16, floor(memoryMb * 0.75 / 8)))` MiB (48 MiB at defaults) so a
+  single worker cannot claim the whole cgroup accidentally. The cgroup remains
+  the hard limit: an OOM kill terminating a worker fails that call; an OOM kill
+  of the supervisor or container is treated as sidecar loss (all active calls
+  fail `RUN_FAILED`, broker unavailable until `Foundry.close()`, no restart).
+  The supervisor does not restart dead workers.
 
 ### 6.3 IPC and mutual authentication
 
@@ -334,12 +350,24 @@ The host owns both sockets, created and listening before the sidecar starts:
   cancel timeout), the host immediately kills/removes the sidecar container,
   fails active calls `RUN_FAILED`, marks the broker unavailable and does not
   accept reconnect or auto-restart.
-- Frames are newline-delimited JSON with direction-specific bounds: control
-  call frames allow six times `MAX_BROKER_INPUT_BYTES` plus 64 KiB (allowing
-  worst-case JSON escaping of the contractual input bound); result frames allow
-  six times `MAX_BROKER_OUTPUT_BYTES` plus 64 KiB (up to 24 MiB + 64 KiB at the
-  hard maximum); progress/error frames are capped at 64 KiB. Malformed or
-  oversized frames fail closed.
+- Frames are newline-delimited JSON with direction-specific bounds. Control
+  call frames allow six times `MAX_BROKER_INPUT_BYTES` plus 192 KiB (worst-case
+  JSON escaping of the hard input bound plus the 64 KiB credential budget,
+  metadata and overhead); result frames allow six times
+  `MAX_BROKER_OUTPUT_BYTES` plus 64 KiB (up to 24 MiB + 64 KiB at the hard
+  maximum); progress/error frames are capped at 64 KiB on the wire. The same
+  direction-specific bounds apply **to the agent-facing `broker.sock` protocol
+  and its agent-side client**, replacing the old single 1 MiB + 64 KiB decoder
+  limit so valid near-4 MiB tool results can cross both channels. Malformed or
+  oversized **core protocol** frames fail closed.
+- Handler-authored progress and error strings are untrusted plugin output and
+  must not tear down the shared control connection or unrelated calls. The
+  supervisor/host frontend clip `progress(status)` to 4 KiB UTF-8 (drop or mark
+  truncated; progress is best-effort) and clip a handler-thrown error message to
+  8 KiB UTF-8 before building an error frame. Result content is checked against
+  the call's `maxOutputBytes` before framing; an oversized result fails **that
+  call** `RUN_FAILED` without emitting an oversized frame. Only malformed or
+  oversized frames from a core/protocol bug close the broker channel.
 - Broker-only IPC socket path lengths are included in safe-root selection, so a
   too-long path chooses another root or fails `INVALID_DESCRIPTOR`.
 
@@ -369,9 +397,11 @@ When brokered tools are configured in sidecar mode:
    brokered tools are configured, no sidecar runtime, container, token or relay
    is created.
 
-On `close()`: close the agent frontend, sidecar control connection, egress
-relay, in-memory credential refresh timers, kill/remove the sidecar container,
-remove broker-only IPC directories and remove executor IPC/network as today.
+On `Foundry.close()`: close the agent frontend, sidecar control connection,
+egress relay, in-memory credential refresh timers, kill/remove the sidecar
+container, remove broker-only IPC directories and remove executor IPC/network as
+today. A terminal broker failure still cleans up on `Foundry.close()` and does
+not start a replacement sidecar.
 Reaper support includes the broker container and broker-only IPC directory
 owner markers.
 
@@ -405,7 +435,8 @@ owner markers.
   their process group and handler code that ignores `signal` (closes FUP-24).
 - A sidecar crash or lost control socket fails every active call as
   `RUN_FAILED`, marks the broker unavailable and prevents further brokered
-  calls until executor close; no automatic restart in F19.
+  calls until `Foundry.close()` (including workflow-only runs with no executor
+  container); no automatic restart in F19.
 
 ## 7. Egress Enforcement
 
@@ -457,7 +488,7 @@ The egress relay is core code in the host process listening on
   aborts upstream requests and kills the worker. The call fails closed
   `RUN_FAILED` even if the handler catches a `fetch` rejection or would return
   a result. No upstream connection is attempted for a denied request.
-- The call deadline, cancel, executor close and sidecar control-channel loss
+- The call deadline, cancel, `Foundry.close()` and sidecar control-channel loss
   abort in-flight upstream requests and release sockets. Bytes are accumulated
   per call/run for usage/telemetry (§9); no transfer is silently truncated.
 
@@ -602,11 +633,15 @@ updated in the same implementation PR.
   host-mode compatibility, no sidecar/token when no tools configured.
 - **Sidecar protocol/supervisor tests (fake runner/in-process fakes):** mutual
   handshake, single accepted control connection/rejected second connection,
-  malformed/oversized direction-specific frames, per-call worker spawn,
-  progress/result/error forwarding, input/output bounds, timeout/cancel kills a
-  handler that ignores `signal` and its spawned descendant process group, host
-  kill-container fallback when supervisor hangs, worker cap/queue timeout and
-  spawn failure (`EAGAIN`/OOM), crash/channel-loss fail-closed and cleanup.
+  malformed/oversized core frames including near-4 MiB results over both the
+  sidecar and agent-facing broker channels, per-call worker spawn,
+  progress/result/error forwarding with oversized handler progress/error
+  clipping (connection and concurrent calls remain healthy), input/output
+  bounds, timeout/cancel kills a handler that ignores `signal` and its spawned
+  descendant process group, host kill-container fallback when supervisor hangs,
+  worker cap/queue timeout and spawn failure (`EAGAIN`/worker OOM), container
+  OOM/supervisor-loss fail-closed behavior, broker runtime failure caching and
+  cleanup. Workflow-only sidecar startup and failure caching are covered.
 - **Egress relay tests:** exact origin (scheme/host/port) and method allow,
   deny HTTP downgrade for bare host, deny host/method/port, credentials in URL,
   redirect non-following, upgrade/CONNECT refusal, SSRF refusal, DNS rebinding
@@ -614,7 +649,11 @@ updated in the same implementation PR.
   one call and rejection after completion/invalid token, duplicate registration,
   authoritative failure even when handler catches fetch errors, request/response
   byte cap across multiple requests, no upstream connection on denial, abort
-  in-flight upstream on cancel/timeout/close.
+  in-flight upstream on cancel/timeout/close. TLS tests use a local test CA/TLS
+  fixture to verify certificate and hostname/SNI validation success, reject a
+  mismatched/untrusted certificate before any request body is sent, and assert
+  worker-supplied `Host` headers are ignored and rewritten from the validated
+  absolute URL (including HTTPS virtual-host selection).
 - **Executor/runtime tests:** broker-only lazy IPC dir/container start for both
   agent and workflow-only tool steps; workflow tool steps work without running
   agent/proxy and reject `workflow: false`; sidecar control/egress socket files
