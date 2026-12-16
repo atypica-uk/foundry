@@ -543,6 +543,28 @@ describe("sidecar brokered tool validation", () => {
     }
   });
 
+  it("rejects malformed sidecar egress origins and methods at descriptor validation", () => {
+    for (const egress of [
+      { hosts: ["*"] },
+      { hosts: ["https://docs.example.com/path"] },
+      { hosts: ["docs.example.com"], methods: ["get"] },
+      { hosts: ["docs.example.com"], methods: ["TRACE"] },
+      { hosts: ["docs.example.com"], methods: ["CONNECT"] },
+      { hosts: ["docs.example.com"], methods: ["GET", "GET"] },
+      { hosts: ["docs.example.com"], methods: [] },
+    ]) {
+      expectInvalid(
+        () =>
+          definePlugin(
+            pluginWithTools([
+              tool({ execute: undefined, sidecar: sidecar(), egress: egress as never }),
+            ]),
+          ),
+        /egress|host|method|wildcard|uppercase|not allowed|duplicated|non-empty/i,
+      );
+    }
+  });
+
   it("bounds sidecar credentials by key, value, total and source shape", () => {
     for (const credentials of [
       { bad: "value" },

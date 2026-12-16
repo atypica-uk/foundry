@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import {
   createServer as createHttpServer,
   request as httpRequest,
+  type IncomingHttpHeaders,
   type IncomingMessage,
   type Server as HttpServer,
 } from "node:http";
@@ -242,6 +243,7 @@ describe("sidecar egress relay", () => {
 
     for (const target of [
       `http://user:pass@127.0.0.1:${port}/`,
+      `http://@127.0.0.1:${port}/`,
       `http://127.0.0.1:${port}/x#fragment`,
     ]) {
       const entry = register(relay, {
@@ -254,6 +256,14 @@ describe("sidecar egress relay", () => {
       expect(result.status).toBe(400);
       expect(entry.violations[0]).toMatch(/invalid|credential|fragment|target/i);
     }
+
+    const absent = register(relay, { egress: undefined });
+    const absentResult = await requestRelay(socketPath, {
+      target: `http://127.0.0.1:${port}/`,
+      token: absent.handle.token,
+    });
+    expect(absentResult.status).toBe(403);
+    expect(absent.violations[0]).toMatch(/origin.*denied/i);
     expect(hits).toBe(0);
   });
 
@@ -288,6 +298,20 @@ describe("sidecar egress relay", () => {
       token: settled.handle.token,
     });
     expect(settledResult.status).toBe(401);
+  });
+
+  it("rejects invalid egress policies at registration", async () => {
+    const { relay } = await makeRelay();
+    for (const egress of [
+      { hosts: ["*"] },
+      { hosts: ["http://127.0.0.1"], methods: ["get"] },
+      { hosts: ["http://127.0.0.1"], methods: ["TRACE"] },
+      { hosts: ["http://127.0.0.1"], methods: ["GET", "GET"] },
+    ]) {
+      expect(() => register(relay, { egress })).toThrow(
+        /wildcard|uppercase|not allowed|duplicated|egress|host|method/i,
+      );
+    }
   });
 
   it("blocks private resolution for hostname origins but allows explicit IP-literal origins", async () => {
@@ -416,6 +440,235 @@ describe("sidecar egress relay", () => {
     expect(third.status).toBe(401);
   });
 
+  it("aborts a request body that exceeds maxEgressBytes without forwarding the full body", async () => {
+    let received = 0;
+    let bodyCompleted = false;
+    const server = createHttpServer((request, response) => {
+      request.on("data", (chunk: Buffer) => {
+        received += chunk.length;
+      });
+      request.on("end", () => {
+        bodyCompleted = true;
+        response.end("ok");
+      });
+    });
+    const port = await listen(server);
+    const { relay, socketPath } = await makeRelay();
+    const { handle, violations } = register(relay, {
+      egress: { hosts: [`http://127.0.0.1:${port}`], methods: ["POST"] },
+      maxEgressBytes: 16,
+    });
+    await requestRelay(socketPath, {
+      target: `http://127.0.0.1:${port}/upload`,
+      token: handle.token,
+      method: "POST",
+      body: "x".repeat(64 * 1024),
+    }).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(received).toBeLessThanOrEqual(16);
+    expect(bodyCompleted).toBe(false);
+    expect(handle.ended).toBe(true);
+    expect(handle.bytes).toBeLessThanOrEqual(16);
+    expect(violations[0]).toMatch(/maxEgressBytes.*16/i);
+  });
+
+  it("reuses a call token across requests and strips hop-by-hop headers", async () => {
+    const received: Array<{ path?: string; headers: IncomingHttpHeaders }> = [];
+    const server = createHttpServer((request, response) => {
+      request.resume();
+      request.on("end", () => {
+        received.push({ path: request.url, headers: request.headers });
+        response.setHeader("connection", "x-remove-response");
+        response.setHeader("x-remove-response", "secret");
+        response.setHeader("proxy-connection", "keep-alive");
+        response.setHeader("x-keep-response", "yes");
+        response.end("body");
+      });
+    });
+    const port = await listen(server);
+    const { relay, socketPath } = await makeRelay();
+    const { handle, violations } = register(relay, {
+      egress: { hosts: [`http://127.0.0.1:${port}`], methods: ["GET"] },
+    });
+    const requestHeaders = {
+      host: "evil.example",
+      "x-keep": "yes",
+      connection: "x-remove",
+      "x-remove": "secret",
+      "proxy-connection": "keep-alive",
+      "proxy-authorization": "Basic secret",
+      "keep-alive": "timeout=5",
+    };
+
+    for (const path of ["/one", "/two"]) {
+      const result = await requestRelay(socketPath, {
+        target: `http://127.0.0.1:${port}${path}`,
+        token: handle.token,
+        headers: requestHeaders,
+      });
+      expect(result.status).toBe(200);
+      expect(result.body).toBe("body");
+      expect(result.headers["x-keep-response"]).toBe("yes");
+      expect(result.headers["x-remove-response"]).toBeUndefined();
+      expect(result.headers["proxy-connection"]).toBeUndefined();
+    }
+
+    expect(handle.bytes).toBe(8);
+    expect(violations).toEqual([]);
+    expect(received).toHaveLength(2);
+    for (const [index, entry] of received.entries()) {
+      expect(entry.path).toBe(index === 0 ? "/one" : "/two");
+      expect(entry.headers.host).toBe(`127.0.0.1:${port}`);
+      expect(entry.headers["x-keep"]).toBe("yes");
+      expect(entry.headers["x-remove"]).toBeUndefined();
+      expect(entry.headers["proxy-connection"]).toBeUndefined();
+      expect(entry.headers["proxy-authorization"]).toBeUndefined();
+      expect(entry.headers["keep-alive"]).toBeUndefined();
+      expect(entry.headers[EGRESS_TOKEN_HEADER]).toBeUndefined();
+    }
+  });
+
+  it("rechecks the call deadline after async DNS resolution", async () => {
+    let hits = 0;
+    const server = createHttpServer((request, response) => {
+      request.resume();
+      request.on("end", () => {
+        hits += 1;
+        response.end("ok");
+      });
+    });
+    const port = await listen(server);
+    let markResolving!: () => void;
+    const resolving = new Promise<void>((resolve) => {
+      markResolving = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { relay, socketPath } = await makeRelay({
+      allowPrivateAddressesForTests: true,
+      resolveHost: async () => {
+        markResolving();
+        await gate;
+        return [{ address: "127.0.0.1", family: 4 }];
+      },
+    });
+    const { handle, violations } = register(relay, {
+      egress: { hosts: [`http://deadline.test:${port}`], methods: ["GET"] },
+      deadlineAt: Date.now() + 30,
+    });
+    const pending = requestRelay(socketPath, {
+      target: `http://deadline.test:${port}/slow`,
+      token: handle.token,
+    });
+    await resolving;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    release();
+    const result = await pending;
+    expect(result.status).toBe(401);
+    expect(violations[0]).toMatch(/expired/i);
+    expect(hits).toBe(0);
+    expect(handle.ended).toBe(true);
+  });
+
+  it("leaves a call usable when its client disconnects during DNS resolution", async () => {
+    let hits = 0;
+    const server = createHttpServer((request, response) => {
+      request.resume();
+      request.on("end", () => {
+        hits += 1;
+        response.end("ok");
+      });
+    });
+    const port = await listen(server);
+    let markResolving!: () => void;
+    const resolving = new Promise<void>((resolve) => {
+      markResolving = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { relay, socketPath } = await makeRelay({
+      allowPrivateAddressesForTests: true,
+      resolveHost: async () => {
+        markResolving();
+        await gate;
+        return [{ address: "127.0.0.1", family: 4 }];
+      },
+    });
+    const { handle, violations } = register(relay, {
+      egress: { hosts: [`http://abort.test:${port}`], methods: ["GET"] },
+    });
+
+    const socket = netConnect(socketPath);
+    socket.on("error", () => undefined);
+    await new Promise<void>((resolve, reject) => {
+      socket.once("connect", resolve);
+      socket.once("error", reject);
+    });
+    socket.write(
+      `GET http://abort.test:${port}/first HTTP/1.1\r\nHost: abort.test\r\n${EGRESS_TOKEN_HEADER}: ${handle.token}\r\n\r\n`,
+    );
+    await resolving;
+    const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    socket.destroy();
+    await closed;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(hits).toBe(0);
+    expect(violations).toEqual([]);
+    expect(handle.ended).toBe(false);
+    const next = await requestRelay(socketPath, {
+      target: `http://abort.test:${port}/second`,
+      token: handle.token,
+    });
+    expect(next.status).toBe(200);
+    expect(hits).toBe(1);
+    expect(handle.bytes).toBe(2);
+    expect(violations).toEqual([]);
+  });
+
+  it("aborts in-flight upstream requests when the relay closes", async () => {
+    let upstreamClosed = false;
+    let releaseStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      releaseStarted = resolve;
+    });
+    const server = createHttpServer((request, response) => {
+      response.writeHead(200, { "content-type": "text/plain" });
+      response.write("partial");
+      releaseStarted();
+      request.on("close", () => {
+        upstreamClosed = true;
+      });
+      response.on("close", () => {
+        upstreamClosed = true;
+      });
+    });
+    const port = await listen(server);
+    const { relay, socketPath } = await makeRelay();
+    const { handle } = register(relay, {
+      egress: { hosts: [`http://127.0.0.1:${port}`], methods: ["GET"] },
+    });
+
+    const pending = requestRelay(socketPath, {
+      target: `http://127.0.0.1:${port}/slow`,
+      token: handle.token,
+    });
+    pending.catch(() => undefined);
+    await started;
+    const closing = relay.close();
+    await expect(pending).rejects.toThrow();
+    await closing;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(upstreamClosed).toBe(true);
+    expect(handle.ended).toBe(true);
+  });
+
   it("returns redirects without following them and rejects upgrades and CONNECT", async () => {
     let hits = 0;
     let redirectHits = 0;
@@ -457,6 +710,21 @@ describe("sidecar egress relay", () => {
       socket.resume();
     });
     expect(connect.violations[0]).toMatch(/CONNECT|method|denied/i);
+
+    const upgrade = register(relay, {
+      egress: { hosts: [`http://127.0.0.1:${port}`], methods: ["GET"] },
+    });
+    await new Promise<void>((resolve) => {
+      const socket = netConnect(socketPath, () => {
+        socket.write(
+          `GET http://127.0.0.1:${port}/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n${EGRESS_TOKEN_HEADER}: ${upgrade.handle.token}\r\n\r\n`,
+        );
+      });
+      socket.on("close", () => resolve());
+      socket.on("error", () => resolve());
+      socket.resume();
+    });
+    expect(upgrade.violations[0]).toMatch(/upgrade|denied/i);
   });
 
   it("aborts an in-flight upstream request when the call settles", async () => {
@@ -582,65 +850,82 @@ describe("sidecar egress relay", () => {
     expect(responseEntry.handle.ended).toBe(true);
     expect(unattributed).toEqual([]);
 
+    const writeOversized = (head: string): Promise<void> =>
+      new Promise((resolve) => {
+        const socket = netConnect(socketPath, () => {
+          socket.write(head);
+        });
+        socket.on("close", () => resolve());
+        socket.on("error", () => resolve());
+        socket.resume();
+      });
+
     const parserEntry = register(relay, {
       egress: { hosts: [`http://127.0.0.1:${port}`], methods: ["GET"] },
     });
-    await new Promise<void>((resolve) => {
-      const socket = netConnect(socketPath, () => {
-        socket.write(
-          `GET http://127.0.0.1:${port}/ HTTP/1.1\r\n${EGRESS_TOKEN_HEADER}: ${parserEntry.handle.token}\r\nHost: 127.0.0.1\r\nx-big: ${"a".repeat(150000)}\r\n\r\n`,
-        );
-      });
-      socket.on("close", () => resolve());
-      socket.on("error", () => resolve());
-      socket.resume();
+    await writeOversized(
+      `GET http://127.0.0.1:${port}/ HTTP/1.1\r\n${EGRESS_TOKEN_HEADER}: ${parserEntry.handle.token}\r\nHost: 127.0.0.1\r\nx-big: ${"a".repeat(150000)}\r\n\r\n`,
+    );
+    expect(parserEntry.violations[0]).toMatch(
+      /request headers (?:exceeded|exceeding) 1024 bytes/i,
+    );
+    expect(parserEntry.handle.ended).toBe(true);
+
+    const hitsBeforeUnattributed = hits;
+    const unattributedEntry = register(relay, {
+      egress: { hosts: [`http://127.0.0.1:${port}`], methods: ["GET"] },
     });
-    expect(parserEntry.violations[0]).toMatch(/request headers exceeding 1024 bytes/i);
-    expect(unattributed[0]).toMatch(/request headers exceeding 1024 bytes/i);
-    expect(hits).toBe(1);
+    const unattributedBefore = unattributed.length;
+    await writeOversized(
+      `GET http://127.0.0.1:${port}/ HTTP/1.1\r\nHost: 127.0.0.1\r\nx-big: ${"a".repeat(150000)}\r\n\r\n`,
+    );
+    expect(unattributedEntry.violations[0]).toMatch(/request headers exceeding 1024 bytes/i);
+    expect(unattributedEntry.handle.ended).toBe(true);
+    expect(unattributed.length).toBe(unattributedBefore + 1);
+    expect(unattributed.at(-1)).toMatch(/request headers exceeding 1024 bytes/i);
+    expect(hits).toBe(hitsBeforeUnattributed);
   });
 
-  it("rejects mismatched and untrusted TLS certificates before sending requests", async () => {
+  it("rejects hostname-mismatched and untrusted TLS certificates before sending requests", async () => {
     const root = tempRoot();
-    const good = tlsFixture(root, "test.example", "DNS:test.example,IP:127.0.0.1");
-    const wrong = tlsFixture(root, "wrong.example", "DNS:wrong.example");
-    let goodHits = 0;
-    const goodServer = createHttpsServer(
-      { key: good.key, cert: good.cert },
+    const other = tlsFixture(root, "other.example", "DNS:other.example");
+    let hits = 0;
+    const server = createHttpsServer(
+      { key: other.key, cert: other.cert },
       (_request, response) => {
-        goodHits += 1;
+        hits += 1;
         response.end("ok");
       },
     );
-    const goodPort = await listen(goodServer, "127.0.0.1");
+    const port = await listen(server, "127.0.0.1");
     const mismatchRelay = await makeRelay({
-      ca: wrong.cert,
+      ca: other.cert,
       allowPrivateAddressesForTests: true,
       resolveHost: async () => [{ address: "127.0.0.1", family: 4 }],
     });
     const mismatch = register(mismatchRelay.relay, {
-      egress: { hosts: [`https://test.example:${goodPort}`], methods: ["GET"] },
+      egress: { hosts: [`https://test.example:${port}`], methods: ["GET"] },
     });
     const mismatchResult = await requestRelay(mismatchRelay.socketPath, {
-      target: `https://test.example:${goodPort}/`,
+      target: `https://test.example:${port}/`,
       token: mismatch.handle.token,
     });
     expect(mismatchResult.status).toBe(502);
-    expect(goodHits).toBe(0);
+    expect(hits).toBe(0);
 
     const untrustedRelay = await makeRelay({
       allowPrivateAddressesForTests: true,
       resolveHost: async () => [{ address: "127.0.0.1", family: 4 }],
     });
     const untrusted = register(untrustedRelay.relay, {
-      egress: { hosts: [`https://127.0.0.1:${goodPort}`], methods: ["GET"] },
+      egress: { hosts: [`https://other.example:${port}`], methods: ["GET"] },
     });
     const untrustedResult = await requestRelay(untrustedRelay.socketPath, {
-      target: `https://127.0.0.1:${goodPort}/`,
+      target: `https://other.example:${port}/`,
       token: untrusted.handle.token,
     });
     expect(untrustedResult.status).toBe(502);
-    expect(goodHits).toBe(0);
+    expect(hits).toBe(0);
   });
 });
 
@@ -661,6 +946,7 @@ describe("isPrivateAddress", () => {
       "fe80::1",
       "ff02::1",
       "::ffff:127.0.0.1",
+      "::ffff:0:127.0.0.1",
       "64:ff9b::7f00:1",
       "64:ff9b:1::1",
       "2002:7f00:1::",
@@ -668,6 +954,12 @@ describe("isPrivateAddress", () => {
       "fec0::1",
       "::7f00:1",
       "2001:db8::1",
+      "192.88.99.1",
+      "2001:10::1",
+      "2001:20::1",
+      "3ffe::1",
+      "3fff::1",
+      "5f00::1",
     ]) {
       expect(isPrivateAddress(address), address).toBe(true);
     }

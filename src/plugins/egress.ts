@@ -128,7 +128,11 @@ export function validateEgressMethods(methods: readonly string[]): string | unde
   return undefined;
 }
 
-/** Normalizes an egress declaration into exact origins and allowed methods. */
+/**
+ * Normalizes an egress declaration into exact origins and allowed methods.
+ *
+ * Throws when an origin or the methods list is invalid.
+ */
 export function normalizeEgressPolicy(
   egress: { hosts: string[]; methods?: string[] } | undefined,
 ): NormalizedEgressPolicy {
@@ -136,10 +140,10 @@ export function normalizeEgressPolicy(
   for (const host of egress?.hosts ?? []) {
     origins.add(parseEgressOrigin(host).origin);
   }
-  const methods = new Set<string>(
-    egress?.methods === undefined ? DEFAULT_METHODS : egress.methods,
-  );
-  return { origins, methods };
+  const methodList = egress?.methods === undefined ? DEFAULT_METHODS : egress.methods;
+  const issue = validateEgressMethods(methodList);
+  if (issue !== undefined) throw new Error(`Invalid egress methods: ${issue}`);
+  return { origins, methods: new Set<string>(methodList) };
 }
 
 const MAX_JSON_DEPTH = 32;

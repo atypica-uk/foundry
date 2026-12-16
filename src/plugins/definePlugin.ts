@@ -2,7 +2,7 @@ import path from "node:path";
 import { z } from "zod";
 import { FoundryError, fromZodError } from "../runtime/errors";
 import { BUILTIN_TOOL_NAMES } from "./builtins";
-import { validateJsonValue } from "./egress";
+import { parseEgressOrigin, validateEgressMethods, validateJsonValue } from "./egress";
 import {
   BROKER_MAX_MAX_EGRESS_BYTES,
   BROKER_MIN_MAX_EGRESS_BYTES,
@@ -333,6 +333,29 @@ const brokeredToolSchema = z
         path: ["execute"],
         message: "at least one of execute or sidecar is required",
       });
+    }
+    if (tool.sidecar !== undefined && tool.egress !== undefined) {
+      tool.egress.hosts.forEach((host, index) => {
+        try {
+          parseEgressOrigin(host);
+        } catch (error) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["egress", "hosts", index],
+            message: error instanceof Error ? error.message : "invalid egress host",
+          });
+        }
+      });
+      if (tool.egress.methods !== undefined) {
+        const issue = validateEgressMethods(tool.egress.methods);
+        if (issue !== undefined) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["egress", "methods"],
+            message: issue,
+          });
+        }
+      }
     }
   });
 

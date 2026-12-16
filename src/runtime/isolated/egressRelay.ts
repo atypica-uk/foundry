@@ -12,7 +12,7 @@ import {
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import { Transform } from "node:stream";
-import { mkdirSync, unlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { normalizeEgressPolicy, type NormalizedEgressPolicy } from "../../plugins/egress";
 
@@ -20,13 +20,13 @@ import { normalizeEgressPolicy, type NormalizedEgressPolicy } from "../../plugin
 export const EGRESS_TOKEN_HEADER = "x-foundry-egress-token";
 
 const MAX_EGRESS_HEADER_BYTES = 64 * 1024;
-const MAX_EGRESS_REQUESTS_PER_CALL = 64;
 const FORBIDDEN_METHODS = new Set(["CONNECT", "TRACE", "PRI"]);
 const HOP_BY_HOP = new Set([
   "connection",
   "keep-alive",
   "proxy-authenticate",
   "proxy-authorization",
+  "proxy-connection",
   "te",
   "trailer",
   "transfer-encoding",
@@ -48,7 +48,10 @@ export interface EgressRelayOptions {
   ca?: string | readonly string[];
   /** Test seam that permits private resolved addresses for local pinning tests. */
   allowPrivateAddressesForTests?: boolean;
-  /** Called when an oversized/malformed request cannot be attributed to a token. */
+  /**
+   * Called when an oversized/malformed request cannot be attributed to a token;
+   * all active calls are then failed closed.
+   */
   onUnattributedViolation?: (message: string) => void;
   maxHeaderBytes?: number;
 }
@@ -92,7 +95,6 @@ interface CallState {
   usedBytes: number;
   violation: string | undefined;
   ended: boolean;
-  requests: number;
   active: Set<ActiveRequest>;
 }
 
@@ -135,6 +137,7 @@ function privateIpv4(address: string): boolean {
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 192 && b === 88 && c === 99) return true;
   if (a === 192 && b === 168) return true;
   if (a === 198 && (b === 18 || b === 19)) return true;
   if (a === 198 && b === 51 && c === 100) return true;
@@ -206,6 +209,15 @@ function privateIpv6(address: string): boolean {
   if (bytes.slice(0, 10).every((byte) => byte === 0) && bytes[10] === 0xff && bytes[11] === 0xff) {
     return privateIpv4(ipv4BytesToDotted(bytes.slice(12)));
   }
+  if (
+    bytes.slice(0, 8).every((byte) => byte === 0) &&
+    bytes[8] === 0xff &&
+    bytes[9] === 0xff &&
+    bytes[10] === 0x00 &&
+    bytes[11] === 0x00
+  ) {
+    return privateIpv4(ipv4BytesToDotted(bytes.slice(12)));
+  }
   if (bytes[0] === 0x00 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b) {
     if (bytes[4] === 0x00 && bytes[5] === 0x01) return true;
     if (bytes.slice(4, 12).every((byte) => byte === 0)) return true;
@@ -249,6 +261,17 @@ function privateIpv6(address: string): boolean {
   ) {
     return true;
   }
+  if (
+    bytes[0] === 0x20 &&
+    bytes[1] === 0x01 &&
+    bytes[2] === 0x00 &&
+    ((bytes[3]! & 0xf0) === 0x10 || (bytes[3]! & 0xf0) === 0x20)
+  ) {
+    return true;
+  }
+  if (bytes[0] === 0x3f && bytes[1] === 0xfe) return true;
+  if (bytes[0] === 0x3f && bytes[1] === 0xff && (bytes[2]! & 0xf0) === 0) return true;
+  if (bytes[0] === 0x5f && bytes[1] === 0x00) return true;
   return false;
 }
 
@@ -377,7 +400,7 @@ export async function startEgressRelay(
   const calls = new Map<string, CallState>();
   let closed = false;
 
-  mkdirSync(path.dirname(options.socketPath), { recursive: true });
+  mkdirSync(path.dirname(options.socketPath), { recursive: true, mode: 0o700 });
   removeSocket(options.socketPath);
 
   const abortActive = (call: CallState): void => {
@@ -431,6 +454,7 @@ export async function startEgressRelay(
     response: ServerResponse,
   ): Promise<void> => {
     request.pause();
+    if (request.destroyed || response.destroyed) return;
     const rawToken = request.headers[EGRESS_TOKEN_HEADER];
     if (typeof rawToken !== "string" || rawToken === "") {
       sendError(response, 401, "Invalid or expired broker egress token");
@@ -458,16 +482,6 @@ export async function startEgressRelay(
       request.resume();
       return;
     }
-    if (call.requests >= MAX_EGRESS_REQUESTS_PER_CALL) {
-      violate(
-        call,
-        `Brokered tool "${call.tool}" exceeded the maximum egress requests per call`,
-      );
-      sendError(response, 429, "Too many egress requests for one call");
-      request.resume();
-      return;
-    }
-
     const rawURL = request.url;
     let url: URL;
     try {
@@ -481,11 +495,18 @@ export async function startEgressRelay(
       request.resume();
       return;
     }
+    const authorityStart = rawURL.indexOf("://") + 3;
+    const authorityRemainder = rawURL.slice(authorityStart);
+    const authorityEnd = authorityRemainder.search(/[/?#]/);
+    const authority =
+      authorityEnd === -1 ? authorityRemainder : authorityRemainder.slice(0, authorityEnd);
     if (
       (url.protocol !== "http:" && url.protocol !== "https:") ||
       url.username !== "" ||
       url.password !== "" ||
-      url.hash !== ""
+      authority.includes("@") ||
+      url.hash !== "" ||
+      rawURL.includes("#")
     ) {
       violate(
         call,
@@ -541,9 +562,20 @@ export async function startEgressRelay(
         request.destroy();
         return;
       }
-      if (call.ended) {
+      if (
+        call.ended ||
+        request.destroyed ||
+        request.aborted ||
+        response.destroyed
+      ) {
         request.destroy();
         response.destroy();
+        return;
+      }
+      if (Date.now() > call.deadlineAt) {
+        violate(call, `Brokered tool "${call.tool}" egress token expired`);
+        sendError(response, 401, "Invalid or expired broker egress token");
+        request.destroy();
         return;
       }
       if (addresses.length === 0) {
@@ -567,7 +599,6 @@ export async function startEgressRelay(
       pinned = addresses[0]!;
     }
 
-    call.requests += 1;
     const requestOptions: RequestOptions = {
       method,
       path: `${url.pathname}${url.search}`,
@@ -803,13 +834,33 @@ export async function startEgressRelay(
     socket.destroy();
   });
 
-  await new Promise<void>((resolve, reject) => {
-    const onError = (error: Error) => reject(error);
-    server.once("error", onError);
-    server.listen(options.socketPath, () => {
-      server.removeListener("error", onError);
-      resolve();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error) => {
+        server.removeListener("listening", onListening);
+        reject(error);
+      };
+      const onListening = () => {
+        server.removeListener("error", onError);
+        resolve();
+      };
+      server.once("error", onError);
+      server.once("listening", onListening);
+      server.listen(options.socketPath);
     });
+    chmodSync(options.socketPath, 0o600);
+  } catch (error) {
+    server.close();
+    server.closeAllConnections();
+    removeSocket(options.socketPath);
+    throw error;
+  }
+  server.on("error", (error: Error) => {
+    const message = `Egress relay error: ${error.message}`;
+    for (const call of [...calls.values()]) violate(call, message);
+    try {
+      options.onUnattributedViolation?.(message);
+    } catch {}
   });
 
   return {
@@ -839,7 +890,6 @@ export async function startEgressRelay(
         usedBytes: 0,
         violation: undefined,
         ended: false,
-        requests: 0,
         active: new Set(),
       };
       calls.set(token, call);

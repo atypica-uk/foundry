@@ -18,6 +18,7 @@ type TokenSource = Extract<CredentialSource, object>;
 interface CredentialEntry {
   toolName: string;
   key: string;
+  staticValue?: string;
   source?: TokenSource;
   value?: string;
   expiresAt?: Date;
@@ -43,6 +44,13 @@ function unavailable(toolName: string, key: string): FoundryError {
   });
 }
 
+function toolUnavailable(toolName: string): FoundryError {
+  return new FoundryError({
+    code: "RUN_FAILED",
+    message: `Sidecar credentials for brokered tool "${toolName}" are unavailable`,
+  });
+}
+
 function bootFailed(toolName: string, key: string): FoundryError {
   return new FoundryError({
     code: "RUNTIME_BOOT_FAILED",
@@ -63,11 +71,12 @@ async function callToken(
       ? controller.signal
       : AbortSignal.any([controller.signal, options.signal]);
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let onAbort: (() => void) | undefined;
   try {
     const credential = await Promise.race([
       source.getToken({ signal }),
       new Promise<never>((_, reject) => {
-        const onAbort = () =>
+        onAbort = () =>
           reject(new Error(`Sidecar credential source for "${key}" timed out`));
         if (signal.aborted) {
           onAbort();
@@ -100,6 +109,7 @@ async function callToken(
     };
   } finally {
     clearTimeout(timer);
+    if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
   }
 }
 
@@ -119,7 +129,8 @@ export class SidecarCredentialStore {
   private readonly timeoutMs?: number;
   private readonly timers = new Map<string, unknown>();
   private readonly controllers = new Map<string, AbortController>();
-  private readonly codedSources: Record<string, Record<string, string | CredentialSource>>;
+  private initialController: AbortController | undefined;
+  private initialPromise: Promise<void> | undefined;
   private resolved = false;
   private closed = false;
 
@@ -127,7 +138,6 @@ export class SidecarCredentialStore {
     sources: Record<string, Record<string, string | CredentialSource>>,
     options: SidecarCredentialStoreOptions = {},
   ) {
-    this.codedSources = sources;
     this.now = options.now ?? Date.now;
     this.setTimer =
       options.setTimer ??
@@ -143,7 +153,7 @@ export class SidecarCredentialStore {
         toolEntries.set(key, {
           toolName,
           key,
-          ...(typeof source === "string" ? { value: source } : { source }),
+          ...(typeof source === "string" ? { staticValue: source } : { source }),
         });
       }
       this.entries.set(toolName, toolEntries);
@@ -154,59 +164,83 @@ export class SidecarCredentialStore {
   async resolveInitial(options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<void> {
     if (this.resolved) return;
     if (this.closed) throw bootFailed("broker", "credentials");
-    const pending: Array<{ entry: CredentialEntry; value: string; expiresAt?: Date }> = [];
-    const timeoutMs = options.timeoutMs ?? this.timeoutMs;
-    for (const [toolName, toolEntries] of this.entries) {
-      for (const entry of toolEntries.values()) {
-        if (typeof this.codedSources[toolName]?.[entry.key] === "string") {
-          const value = entry.value ?? "";
-          if (value.trim() === "") {
+    if (this.initialPromise !== undefined) return this.initialPromise;
+    const promise = this.resolveInitialRun(options);
+    this.initialPromise = promise;
+    try {
+      await promise;
+    } finally {
+      if (this.initialPromise === promise) this.initialPromise = undefined;
+    }
+  }
+
+  private async resolveInitialRun(options: { signal?: AbortSignal; timeoutMs?: number }): Promise<void> {
+    const controller = new AbortController();
+    this.initialController = controller;
+    const signal =
+      options.signal === undefined
+        ? controller.signal
+        : AbortSignal.any([options.signal, controller.signal]);
+    try {
+      const pending: Array<{ entry: CredentialEntry; value: string; expiresAt?: Date }> = [];
+      const timeoutMs = options.timeoutMs ?? this.timeoutMs;
+      for (const [toolName, toolEntries] of this.entries) {
+        for (const entry of toolEntries.values()) {
+          if (entry.source === undefined) {
+            const value = entry.staticValue ?? "";
+            if (value.trim() === "") {
+              throw bootFailed(toolName, entry.key);
+            }
+            if (credentialBytes(value) > MAX_SIDECAR_CREDENTIAL_BYTES) {
+              throw bootFailed(toolName, entry.key);
+            }
+            pending.push({ entry, value });
+            continue;
+          }
+          try {
+            const resolved = await callToken(toolName, entry.key, entry.source, {
+              signal,
+              ...(timeoutMs === undefined ? {} : { timeoutMs }),
+            });
+            if (this.closed) throw bootFailed(toolName, entry.key);
+            pending.push({
+              entry,
+              value: resolved.token,
+              ...(resolved.expiresAt === undefined ? {} : { expiresAt: resolved.expiresAt }),
+            });
+          } catch {
             throw bootFailed(toolName, entry.key);
           }
-          if (credentialBytes(value) > MAX_SIDECAR_CREDENTIAL_BYTES) {
-            throw bootFailed(toolName, entry.key);
+        }
+        const total = pending
+          .filter((item) => item.entry.toolName === toolName)
+          .reduce((sum, item) => sum + credentialBytes(item.value), 0);
+        if (total > MAX_SIDECAR_CREDENTIAL_TOTAL_BYTES) {
+          throw bootFailed(toolName, "credentials");
+        }
+      }
+      if (this.closed) throw bootFailed("broker", "credentials");
+      for (const item of pending) {
+        item.entry.value = item.value;
+        delete item.entry.staticValue;
+        if (item.expiresAt !== undefined) item.entry.expiresAt = item.expiresAt;
+      }
+      this.resolved = true;
+      for (const toolEntries of this.entries.values()) {
+        for (const entry of toolEntries.values()) {
+          if (entry.source !== undefined && entry.expiresAt !== undefined) {
+            this.schedule(entry);
           }
-          pending.push({ entry, value });
-          continue;
-        }
-        if (entry.source === undefined) throw bootFailed(toolName, entry.key);
-        try {
-          const resolved = await callToken(toolName, entry.key, entry.source, {
-            ...(options.signal === undefined ? {} : { signal: options.signal }),
-            ...(timeoutMs === undefined ? {} : { timeoutMs }),
-          });
-          pending.push({
-            entry,
-            value: resolved.token,
-            ...(resolved.expiresAt === undefined ? {} : { expiresAt: resolved.expiresAt }),
-          });
-        } catch {
-          throw bootFailed(toolName, entry.key);
         }
       }
-      const total = pending
-        .filter((item) => item.entry.toolName === toolName)
-        .reduce((sum, item) => sum + credentialBytes(item.value), 0);
-      if (total > MAX_SIDECAR_CREDENTIAL_TOTAL_BYTES) {
-        throw bootFailed(toolName, "credentials");
-      }
-    }
-    for (const item of pending) {
-      item.entry.value = item.value;
-      if (item.expiresAt !== undefined) item.entry.expiresAt = item.expiresAt;
-    }
-    this.resolved = true;
-    for (const toolEntries of this.entries.values()) {
-      for (const entry of toolEntries.values()) {
-        if (entry.source !== undefined && entry.expiresAt !== undefined) {
-          this.schedule(entry);
-        }
-      }
+    } finally {
+      if (this.initialController === controller) this.initialController = undefined;
     }
   }
 
   /** Returns a frozen credential map containing only this tool's values. */
   valuesForTool(toolName: string): Readonly<Record<string, string>> {
+    if (!this.resolved || this.closed) throw toolUnavailable(toolName);
     const toolEntries = this.entries.get(toolName);
     if (toolEntries === undefined) return Object.freeze({});
     const values: Record<string, string> = Object.create(null) as Record<string, string>;
@@ -219,18 +253,22 @@ export class SidecarCredentialStore {
     return Object.freeze(values);
   }
 
-  /** Stops refresh timers and aborts in-flight refreshes. */
+  /** Stops refresh timers and aborts in-flight resolutions and refreshes. */
   close(): void {
     if (this.closed) return;
     this.closed = true;
     for (const handle of this.timers.values()) this.clearTimer(handle);
     this.timers.clear();
+    this.initialController?.abort();
+    this.initialController = undefined;
     for (const controller of this.controllers.values()) controller.abort();
     this.controllers.clear();
     for (const toolEntries of this.entries.values()) {
       for (const entry of toolEntries.values()) {
         entry.value = undefined;
         entry.expiresAt = undefined;
+        entry.staticValue = undefined;
+        entry.source = undefined;
       }
     }
   }
