@@ -6,8 +6,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   assertHostSocketPath,
   performClientHandshake,
+  performMutualClientHandshake,
   performServerHandshake,
 } from "../../isolated/src/handshake";
+import { performMutualServerHandshake } from "../../src/runtime/isolated/handshake";
 import { startRelayPair, type RelayPair } from "../../isolated/src/server";
 
 const PASSWORD = "server-password-secret";
@@ -288,6 +290,100 @@ describe("host handshake", () => {
       expect(reply).toBe("denied");
     } finally {
       await closeServer(server);
+    }
+  });
+});
+
+describe("mutual handshake", () => {
+  async function connectMutual(
+    hostToken: string,
+    clientToken: string,
+    socketName: string,
+    options: { hostTimeoutMs?: number; clientTimeoutMs?: number } = {},
+  ): Promise<{ host: boolean; client: boolean }> {
+    const socketPath = join(root, socketName);
+    let hostResult: Promise<boolean> | undefined;
+    const server = createNetServer((socket) => {
+      hostResult = performMutualServerHandshake(socket, hostToken, {
+        timeoutMs: options.hostTimeoutMs ?? 300,
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, () => resolve()));
+    try {
+      const socket = await connect(socketPath);
+      const client = await performMutualClientHandshake(socket, clientToken, {
+        timeoutMs: options.clientTimeoutMs ?? 300,
+      });
+      const host = await (hostResult ?? Promise.resolve(false));
+      socket.destroy();
+      return { host, client };
+    } finally {
+      await closeServer(server);
+    }
+  }
+
+  it("authenticates both directions and closes on a wrong token", async () => {
+    await expect(connectMutual("shared-secret", "shared-secret", "mutual-ok.sock")).resolves.toEqual({
+      host: true,
+      client: true,
+    });
+    await expect(connectMutual("shared-secret", "wrong-secret", "mutual-wrong.sock")).resolves.toEqual({
+      host: false,
+      client: false,
+    });
+  });
+
+  it("rejects malformed, oversized and silent peers", async () => {
+    for (const [name, payload] of [
+      ["mutual-malformed.sock", "FOUNDRY/2 challenge\n"],
+      ["mutual-oversized.sock", `${"x".repeat(2_000)}\n`],
+    ] as const) {
+      const socketPath = join(root, name);
+      let hostResult: Promise<boolean> | undefined;
+      const server = createNetServer((socket) => {
+        hostResult = performMutualServerHandshake(socket, "shared-secret", { timeoutMs: 200 });
+      });
+      await new Promise<void>((resolve) => server.listen(socketPath, () => resolve()));
+      try {
+        const socket = await connect(socketPath);
+        socket.resume();
+        socket.write(payload);
+        await closed(socket);
+        await expect(hostResult).resolves.toBe(false);
+      } finally {
+        await closeServer(server);
+      }
+    }
+
+    const silentHostPath = join(root, "mutual-silent-client.sock");
+    const silentClientSocketPath = join(root, "mutual-silent-host.sock");
+    let hostTimeoutResult: Promise<boolean> | undefined;
+    const hostServer = createNetServer((socket) => {
+      hostTimeoutResult = performMutualServerHandshake(socket, "shared-secret", {
+        timeoutMs: 30,
+      });
+    });
+    const silentClientServer = createNetServer((socket) => {
+      socket.on("error", () => undefined);
+    });
+    await new Promise<void>((resolve) => hostServer.listen(silentHostPath, () => resolve()));
+    await new Promise<void>((resolve) =>
+      silentClientServer.listen(silentClientSocketPath, () => resolve()),
+    );
+    try {
+      const silentSocket = await connect(silentHostPath);
+      silentSocket.resume();
+      await expect(hostTimeoutResult).resolves.toBe(false);
+      silentSocket.destroy();
+
+      const waitingSocket = await connect(silentClientSocketPath);
+      await expect(
+        performMutualClientHandshake(waitingSocket, "shared-secret", { timeoutMs: 30 }),
+      ).resolves.toBe(false);
+      waitingSocket.destroy();
+    } finally {
+      await closeServer(hostServer);
+      await closeServer(silentClientServer);
     }
   });
 });
