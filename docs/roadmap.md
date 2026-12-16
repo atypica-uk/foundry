@@ -25,7 +25,6 @@ L ≈ needs its own spec first.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| F19 | Enforce brokered-tool `egress` and host resource isolation with a broker sidecar instead of arbitrary host handlers; v1 declares egress but the handler is trusted host code. | [Broker sidecar design](superpowers/specs/2026-12-16-broker-sidecar-design.md); [plugin contract §7.4/§10.3](superpowers/specs/2026-12-07-plugin-contract-design.md); [#128](https://github.com/atypica-uk/foundry/issues/128) | F16 | L |
 
 ## Later
 
@@ -68,6 +67,19 @@ L ≈ needs its own spec first.
 
 ## Done
 
+- F19: Broker sidecar for isolated brokered tools. Declarative sidecar
+  descriptors run self-contained ESM bundles in a networkless, read-only,
+  resource-bounded broker container with worker process groups and hard
+  cancellation, a lazy independent broker runtime for agent and workflow-only
+  use, mutual control authentication with a host container-kill backstop, a
+  host-owned egress relay enforcing scheme-pinned exact origins/methods,
+  SSRF/DNS pinning, TLS validation and `maxEgressBytes`, in-memory per-tool
+  credential delivery, and additive `RunUsage.brokerEgressBytes`. Isolated mode
+  defaults to sidecar with explicit `runtime.broker.mode: "host"` compatibility;
+  FUP-24 closed, FUP-27/FUP-28 retained for host-mode removal and declarative
+  policy hooks. Implemented in #223
+  ([design](superpowers/specs/2026-12-16-broker-sidecar-design.md);
+  [issue #222](https://github.com/atypica-uk/foundry/issues/222)).
 - S6: Isolated daemon topology spike. The topology probe and manual workflow
   confirmed that a local Linux daemon sees container-created sockets, while a
   Docker-in-Docker sidecar (and a remote daemon without a shared path) rejects
