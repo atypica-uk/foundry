@@ -41,6 +41,7 @@ import type {
 } from "../../../src/runtime/isolated/executor";
 import { FoundryError } from "../../../src/runtime/errors";
 import type { ExecutorEvent } from "../../../src/plugins/contract";
+import type { BrokerRuntime } from "../../../src/runtime/isolated/brokerRuntime";
 
 const OWNER_PID = 4242;
 const UID = 1234;
@@ -552,6 +553,67 @@ describe("startContainerSet", () => {
 
     await container.close();
     expect(existsSync(path.join(socketsDir, "broker.sock"))).toBe(false);
+  });
+
+  it("attaches the agent broker frontend through a provided sidecar runtime without closing it", async () => {
+    const runner = new RecordingRunner();
+    const resolved = makeResolved({
+      brokerToken: "broker-token-secret",
+      sidecarToken: "sidecar-token-secret",
+      broker: { mode: "sidecar", memoryMb: 512, cpus: 1, pidsLimit: 256 },
+    });
+    const tool = {
+      name: "lookup",
+      description: "d",
+      input: { type: "object" },
+      sidecar: { module: "/tmp/unused-sidecar.mjs", export: "run" },
+    };
+    let attachedPath: string | undefined;
+    let frontendClosed = 0;
+    let runtimeClosed = 0;
+    let frontendServer: net.Server | undefined;
+    const fakeRuntime: BrokerRuntime = {
+      async start() {},
+      async attachAgentFrontend(socketPath) {
+        attachedPath = socketPath;
+        frontendServer = net.createServer();
+        await new Promise<void>((resolve, reject) => {
+          frontendServer!.once("error", reject);
+          frontendServer!.listen(socketPath, () => resolve());
+        });
+        return {
+          socketPath,
+          close: async () => {
+            frontendClosed += 1;
+            await new Promise<void>((resolve) => frontendServer!.close(() => resolve()));
+          },
+        };
+      },
+      async invokeSidecarTool() {
+        throw new Error("not used");
+      },
+      async close() {
+        runtimeClosed += 1;
+      },
+    };
+    const container = await startContainerSet(
+      resolved,
+      makeManifest(),
+      "{}",
+      options(runner.run, { brokeredTools: [tool], brokerRuntime: fakeRuntime }),
+    );
+    expect(attachedPath).toBe(path.join(container.ipcDir, "sockets", "broker.sock"));
+    expect(
+      runner.calls.some(
+        (call) => call.args[0] === "run" && call.args.includes(resolved.brokerName),
+      ),
+    ).toBe(false);
+    expect(readFileSync(path.join(container.ipcDir, "broker-token"), "utf8")).toBe(
+      "broker-token-secret",
+    );
+    await container.close();
+    expect(frontendClosed).toBe(1);
+    expect(runtimeClosed).toBe(0);
   });
 
   it("writes a proxy-only credentials file and no secrets in argv or agent env", async () => {

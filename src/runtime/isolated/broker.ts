@@ -8,6 +8,8 @@ import {
   BROKER_DEFAULT_MAX_OUTPUT_BYTES,
   BROKER_DEFAULT_TIMEOUT_MS,
   BROKER_MAX_TIMEOUT_MS,
+  MAX_BROKER_INPUT_BYTES,
+  MAX_BROKER_OUTPUT_BYTES,
 } from "../../plugins/limits";
 import type { ToolResult } from "../../descriptors/tool";
 import { performServerHandshake } from "./handshake";
@@ -37,7 +39,10 @@ export const BROKER_DEFAULT_MAX_INFLIGHT = 8;
 /** The hard maximum number of in-flight calls per run. */
 export const BROKER_MAX_INFLIGHT = 32;
 
-const MAX_FRAME_BYTES = 1_048_576 + 64 * 1024;
+const MAX_AGENT_CALL_FRAME_BYTES = 6 * MAX_BROKER_INPUT_BYTES + 192 * 1024;
+const MAX_AGENT_RESULT_FRAME_BYTES = 6 * MAX_BROKER_OUTPUT_BYTES + 64 * 1024;
+const MAX_PROGRESS_BYTES = 4 * 1024;
+const MAX_ERROR_BYTES = 8 * 1024;
 const MAX_CALL_ID_LENGTH = 128;
 const CALL_ID_PATTERN = /^[A-Za-z0-9_.:-]+$/;
 const MAX_SESSION_ID_LENGTH = 128;
@@ -108,6 +113,15 @@ export function generateBrokerToolManifest(
   return `${JSON.stringify(manifest, null, 2)}\n`;
 }
 
+/** One broker call handed to an optional host invoker. */
+export interface BrokerInvocation {
+  tool: BrokeredTool;
+  input: unknown;
+  timeoutMs: number;
+  deadline: number;
+  context: BrokeredToolContext;
+}
+
 /** Options for the host-side broker server. */
 export interface BrokerServerOptions {
   socketPath: string;
@@ -116,6 +130,7 @@ export interface BrokerServerOptions {
   sessions: BrokerSessionRegistry;
   handshakeTimeoutMs?: number;
   maxInflight?: number;
+  invoke?: (invocation: BrokerInvocation) => Promise<ToolResult>;
 }
 
 /** A running host-side broker server. */
@@ -175,6 +190,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function byteLength(value: string): number {
   return Buffer.byteLength(value, "utf8");
+}
+
+function clipUtf8(value: string, maxBytes: number): string {
+  if (byteLength(value) <= maxBytes) return value;
+  let end = value.length;
+  while (end > 0 && byteLength(value.slice(0, end)) > maxBytes) {
+    end = Math.floor(end * 0.9);
+  }
+  return value.slice(0, end);
 }
 
 function removeIfExists(file: string): void {
@@ -294,17 +318,18 @@ function attachFrames(
   socket: Socket,
   onFrame: (value: unknown) => void,
   onError: (error: Error) => void,
+  maxFrameBytes: number,
 ): void {
-  let buffer = Buffer.alloc(0);
+  let buffer: Buffer = Buffer.alloc(0);
   socket.on("data", (chunk: Buffer) => {
     buffer = Buffer.concat([buffer, chunk]);
     for (;;) {
       const marker = buffer.indexOf(0x0a);
       if (marker === -1) {
-        if (buffer.length > MAX_FRAME_BYTES) onError(new Error("broker frame is too large"));
+        if (buffer.length > maxFrameBytes) onError(new Error("broker frame is too large"));
         return;
       }
-      if (marker > MAX_FRAME_BYTES) {
+      if (marker > maxFrameBytes) {
         onError(new Error("broker frame is too large"));
         return;
       }
@@ -376,7 +401,12 @@ export async function startBrokerServer(
 
   const deliver = (connection: ConnectionState, value: BrokerFrame): void => {
     if (connection.socket.destroyed || connection.socket.writableEnded) return;
-    connection.socket.write(frame(value));
+    const encoded = frame(value);
+    if (Buffer.byteLength(encoded, "utf8") > MAX_AGENT_RESULT_FRAME_BYTES) {
+      connection.socket.destroy();
+      return;
+    }
+    connection.socket.write(encoded);
   };
 
   const failConnection = (connection: ConnectionState, message: string): void => {
@@ -503,19 +533,32 @@ export async function startBrokerServer(
       agentID: session.agentID,
       callID: id,
       progress(status) {
-        if (ended) return;
-        deliver(connection, { type: "progress", id, status });
+        if (ended || typeof status !== "string") return;
+        deliver(connection, {
+          type: "progress",
+          id,
+          status: clipUtf8(status, MAX_PROGRESS_BYTES),
+        });
       },
     };
 
-    if (tool.execute === undefined) {
+    if (options.invoke === undefined && tool.execute === undefined) {
       fail(`Brokered tool "${tool.name}" has no execute handler in host broker mode`);
       release();
       return;
     }
 
     try {
-      const result = await tool.execute(parsed.input, context);
+      const result =
+        options.invoke === undefined
+          ? await tool.execute!(parsed.input, context)
+          : await options.invoke({
+              tool,
+              input: parsed.input,
+              timeoutMs,
+              deadline,
+              context,
+            });
       if (ended) return;
       if (!isRecord(result) || typeof result.content !== "string") {
         fail(`Brokered tool "${tool.name}" returned an invalid result`);
@@ -538,9 +581,10 @@ export async function startBrokerServer(
     } catch (error) {
       if (!ended) {
         fail(
-          `Brokered tool "${tool.name}" failed: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
+          `Brokered tool "${tool.name}" failed: ${clipUtf8(
+            error instanceof Error ? error.message : String(error),
+            MAX_ERROR_BYTES,
+          )}`,
         );
       }
     } finally {
@@ -627,6 +671,7 @@ export async function startBrokerServer(
         socket,
         (value) => handleFrame(connection, value),
         (error) => failConnection(connection, error.message),
+        MAX_AGENT_CALL_FRAME_BYTES,
       );
       socket.resume();
     });

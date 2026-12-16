@@ -374,6 +374,7 @@ async function makeFoundry(
         mode: "isolated",
         workspace,
         proxy: { credentials: { openai: "sk-test" } },
+        broker: { mode: "host" },
       },
       ...overrides,
     },

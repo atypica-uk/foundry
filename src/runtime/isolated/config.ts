@@ -24,6 +24,7 @@ import type {
   ProviderRoute,
 } from "../../plugins/contract";
 import { parseModelMetadataList } from "../../plugins/modelMetadata";
+import { parseEgressOrigin, validateEgressMethods } from "../../plugins/egress";
 import type { Json } from "../../types";
 import { FoundryError } from "../errors";
 import isolatedImageConfig from "../../isolated-image.json";
@@ -182,6 +183,8 @@ export interface ResolvedIsolatedConfig {
   controlToken: string;
   /** The broker token; present only when brokered tools are configured. */
   brokerToken?: string;
+  /** The broker sidecar token; present only when brokered tools are configured. */
+  sidecarToken?: string;
   /** The resolved broker execution mode and sidecar resource limits. */
   broker: ResolvedBrokerRuntimeOptions;
   /** Host skill directories mounted read-only into the agent container. */
@@ -763,6 +766,75 @@ function overrideURL(overrides: Record<string, unknown>, providerID: string): st
   return typeof value === "string" ? value : undefined;
 }
 
+const MAX_SIDECAR_MODULE_BYTES = 4 * 1024 * 1024;
+
+function assertSidecarModuleFile(toolName: string, modulePath: string): void {
+  let real: string;
+  try {
+    real = realpathSync(modulePath);
+  } catch (error) {
+    invalid(`Brokered tool "${toolName}" sidecar module does not exist: ${modulePath}`, error);
+  }
+  let stats: ReturnType<typeof statSync>;
+  try {
+    stats = statSync(real);
+  } catch (error) {
+    invalid(`Brokered tool "${toolName}" sidecar module is not accessible: ${modulePath}`, error);
+  }
+  if (!stats.isFile()) {
+    invalid(`Brokered tool "${toolName}" sidecar module must be a regular file: ${modulePath}`);
+  }
+  if (stats.size > MAX_SIDECAR_MODULE_BYTES) {
+    invalid(
+      `Brokered tool "${toolName}" sidecar module exceeds ${MAX_SIDECAR_MODULE_BYTES} bytes: ${modulePath}`,
+    );
+  }
+  try {
+    accessSync(real, constants.R_OK);
+  } catch (error) {
+    invalid(`Brokered tool "${toolName}" sidecar module is not readable: ${modulePath}`, error);
+  }
+}
+
+function validateBrokeredTools(
+  tools: readonly BrokeredTool[],
+  mode: ResolvedBrokerRuntimeOptions["mode"],
+): void {
+  for (const tool of tools) {
+    if (mode === "sidecar") {
+      if (tool.sidecar === undefined) {
+        invalid(
+          `Brokered tool "${tool.name}" requires a sidecar descriptor in sidecar broker mode; add its sidecar bundle or set runtime.broker.mode to "host"`,
+        );
+      }
+      if (tool.egress !== undefined) {
+        for (const host of tool.egress.hosts) {
+          try {
+            parseEgressOrigin(host);
+          } catch (error) {
+            invalid(
+              `Brokered tool "${tool.name}" has an invalid egress host: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
+        }
+        if (tool.egress.methods !== undefined) {
+          const issue = validateEgressMethods(tool.egress.methods);
+          if (issue !== undefined) {
+            invalid(`Brokered tool "${tool.name}" has invalid egress methods: ${issue}`);
+          }
+        }
+      }
+      assertSidecarModuleFile(tool.name, tool.sidecar.module);
+    } else if (tool.execute === undefined) {
+      invalid(
+        `Brokered tool "${tool.name}" requires an execute handler in host broker mode; add execute or remove runtime.broker.mode "host"`,
+      );
+    }
+  }
+}
+
 /**
  * Resolves and validates isolated runtime options against the model policy and agents.
  *
@@ -801,6 +873,7 @@ export function resolveIsolatedConfig(
   }
 
   const broker = resolveBrokerRuntimeOptions(options.broker);
+  validateBrokeredTools(brokeredTools, broker.mode);
 
   const workspaceOption = resolveWorkspaceOption(options.workspace);
   const workspace = resolveWorkspace(workspaceOption.path);
@@ -994,7 +1067,10 @@ export function resolveIsolatedConfig(
     controlToken: randomBytes(32).toString("base64url"),
     ...(brokeredTools.length === 0
       ? {}
-      : { brokerToken: randomBytes(32).toString("base64url") }),
+      : {
+          brokerToken: randomBytes(32).toString("base64url"),
+          sidecarToken: randomBytes(32).toString("base64url"),
+        }),
     ...(skills === undefined ? {} : { skills }),
     ...(extraPlugins === undefined ? {} : { extraPlugins }),
     routes,

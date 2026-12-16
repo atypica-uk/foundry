@@ -2,14 +2,16 @@ import { readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:
 import path from "node:path";
 import {
   DEFAULT_COMMAND_TIMEOUT_MS,
-  FOUNDRY_INSTANCE_LABEL,
-  FOUNDRY_OWNER_LABEL,
+  withCommandTimeout,
+  type ContainerRunner,
+} from "./containerRunner";
+import {
+  BROKER_IPC_DIRECTORY_PREFIX,
   IPC_DIRECTORY_PREFIX,
   IPC_OWNER_FILE,
   defaultIpcRoots,
-  withCommandTimeout,
-  type ContainerRunner,
-} from "./container";
+} from "./ipc";
+import { FOUNDRY_INSTANCE_LABEL, FOUNDRY_OWNER_LABEL } from "./container";
 
 const CONTAINER_FORMAT = `{{.Names}}\t{{.Label "${FOUNDRY_INSTANCE_LABEL}"}}\t{{.Label "${FOUNDRY_OWNER_LABEL}"}}\t{{.CreatedAt}}`;
 const NETWORK_FORMAT = `{{.ID}}\t{{.Name}}\t{{.Label "${FOUNDRY_INSTANCE_LABEL}"}}\t{{.Label "${FOUNDRY_OWNER_LABEL}"}}`;
@@ -190,6 +192,7 @@ const IPC_MARKER_FILES = [
   "manifest.json",
   "server-password",
   "control-token",
+  "broker-sidecar-token",
 ];
 
 function isFoundryIpcDirectory(directory: string): boolean {
@@ -261,7 +264,13 @@ function reapIpcDirectories(
     }
 
     for (const entry of entries) {
-      if (!entry.isDirectory() || !entry.name.startsWith(IPC_DIRECTORY_PREFIX)) continue;
+      if (
+        !entry.isDirectory() ||
+        (!entry.name.startsWith(IPC_DIRECTORY_PREFIX) &&
+          !entry.name.startsWith(BROKER_IPC_DIRECTORY_PREFIX))
+      ) {
+        continue;
+      }
       let real: string;
       try {
         real = realpathSync(path.join(root, entry.name));
