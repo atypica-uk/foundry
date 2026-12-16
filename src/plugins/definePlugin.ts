@@ -199,7 +199,6 @@ const providerRouteSchema = z
 
 const MAX_SIDECAR_CREDENTIALS = 16;
 const MAX_SIDECAR_CREDENTIAL_BYTES = 4 * 1024;
-const MAX_SIDECAR_CREDENTIAL_TOTAL_BYTES = 64 * 1024;
 const SIDECAR_EXPORT_PATTERN = /^(?:default|[A-Za-z_$][A-Za-z0-9_$]*)$/;
 const SIDECAR_CREDENTIAL_KEY_PATTERN = /^[A-Z][A-Z0-9_]*$/;
 
@@ -247,7 +246,6 @@ const sidecarBrokeredToolSchema = z
           message: `credentials must have at most ${MAX_SIDECAR_CREDENTIALS} keys`,
         });
       }
-      let staticBytes = 0;
       for (const [key, value] of entries) {
         if (!SIDECAR_CREDENTIAL_KEY_PATTERN.test(key)) {
           ctx.addIssue({
@@ -274,7 +272,6 @@ const sidecarBrokeredToolSchema = z
               message: `credential "${key}" must be at most ${MAX_SIDECAR_CREDENTIAL_BYTES} bytes`,
             });
           }
-          staticBytes += bytes;
           continue;
         }
         if (
@@ -289,13 +286,6 @@ const sidecarBrokeredToolSchema = z
           code: "custom",
           path: ["credentials", key],
           message: `credential "${key}" must be a non-empty string or a getToken source`,
-        });
-      }
-      if (staticBytes > MAX_SIDECAR_CREDENTIAL_TOTAL_BYTES) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["credentials"],
-          message: `credentials must total at most ${MAX_SIDECAR_CREDENTIAL_TOTAL_BYTES} bytes`,
         });
       }
     }

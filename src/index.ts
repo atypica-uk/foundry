@@ -40,7 +40,6 @@ export {
   type AgentsConfig,
   type BrokerMode,
   type BrokerRuntimeOptions,
-  type ResolvedBrokerRuntimeOptions,
 } from "./config/config";
 
 export {

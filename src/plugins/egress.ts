@@ -1,5 +1,3 @@
-import type { Json } from "../types";
-
 /** One normalized exact egress origin. */
 export interface ParsedEgressOrigin {
   scheme: "http:" | "https:";
@@ -201,9 +199,4 @@ export function validateJsonValue(value: unknown): string | undefined {
     return "must be JSON-serializable";
   }
   return undefined;
-}
-
-/** Returns whether a JSON value is within the sidecar options size and depth bounds. */
-export function isBoundedJson(value: Json): boolean {
-  return validateJsonValue(value) === undefined;
 }

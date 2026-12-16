@@ -9,11 +9,7 @@ import type {
 import type { RetryConfig } from "../runtime/resilience";
 import type { BrokerRuntimeOptions } from "./broker";
 
-export type {
-  BrokerMode,
-  BrokerRuntimeOptions,
-  ResolvedBrokerRuntimeOptions,
-} from "./broker";
+export type { BrokerMode, BrokerRuntimeOptions } from "./broker";
 export {
   DEFAULT_BROKER_CPUS,
   DEFAULT_BROKER_MEMORY_MB,

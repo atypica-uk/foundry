@@ -232,9 +232,11 @@ export interface BrokeredTool {
    */
   workflow?: boolean;
   /**
-   * Exact origins (`https://host[:port]`, `http://host[:port]`) or bare
-   * hostnames (default HTTPS) for sidecar HTTP(S) traffic. Methods default to
-   * `GET` and `HEAD`. Omitted means no network is allowed.
+   * Sidecar HTTP(S) egress policy: exact origins (`https://host[:port]`,
+   * `http://host[:port]`) or bare hostnames (default HTTPS). Methods default to
+   * `GET` and `HEAD`. In sidecar mode an omitted policy allows no network.
+   * Legacy host-mode handlers keep their own policy and are not constrained by
+   * this declaration.
    */
   egress?: { hosts: string[]; methods?: string[] };
   /** The call deadline; default 30_000, hard maximum 300_000. */

@@ -46,7 +46,6 @@
 - [RemovedIsolatedResources](interfaces/RemovedIsolatedResources.md)
 - [RemoveIsolatedResourcesOptions](interfaces/RemoveIsolatedResourcesOptions.md)
 - [RepoState](interfaces/RepoState.md)
-- [ResolvedBrokerRuntimeOptions](interfaces/ResolvedBrokerRuntimeOptions.md)
 - [RetryConfig](interfaces/RetryConfig.md)
 - [RunInput](interfaces/RunInput.md)
 - [RunResult](interfaces/RunResult.md)
