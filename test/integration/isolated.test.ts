@@ -2486,11 +2486,31 @@ export async function run() {
     const workspace = mkdtempSync(join(tmpdir(), "foundry-sidecar-backstop-"));
     const modulePath = join(workspace, "hang-supervisor.mjs");
     let foundry: Awaited<ReturnType<typeof createFoundry>> | undefined;
+    let server: ReturnType<typeof createHttpServer> | undefined;
     try {
+      let releaseReady!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        releaseReady = resolve;
+      });
+      server = createHttpServer((_request, response) => {
+        releaseReady();
+        response.end("ok");
+      });
+      const port = await new Promise<number>((resolve, reject) => {
+        server!.once("error", reject);
+        server!.listen(0, "127.0.0.1", () => {
+          const address = server!.address();
+          if (typeof address !== "object" || address === null) {
+            reject(new Error("test server did not bind"));
+            return;
+          }
+          resolve(address.port);
+        });
+      });
       writeFileSync(
         modulePath,
-        `export async function run() {
-  process.kill(process.ppid, "SIGSTOP");
+        `export async function run(input, context) {
+  await context.fetch(input.readyUrl);
   await new Promise(() => {});
 }\n`,
       );
@@ -2522,7 +2542,8 @@ export async function run() {
                 name: "docs_lookup",
                 description: "Hang the supervisor during cancellation.",
                 input: { type: "object" },
-                timeoutMs: 500,
+                timeoutMs: 2_000,
+                egress: { hosts: [`http://127.0.0.1:${port}`], methods: ["GET"] },
                 sidecar: { module: modulePath, export: "run" },
               },
             ],
@@ -2536,16 +2557,23 @@ export async function run() {
             type: "tool",
             id: "hang",
             tool: "docs_lookup",
-            input: {},
+            input: { readyUrl: `http://127.0.0.1:${port}/ready` },
             produces: { name: "document" },
           },
         ],
       });
-      await expect(
-        runWorkflow(foundry, workflow, { prompt: "go" }),
-      ).rejects.toThrow(/timed out/);
+      const running = runWorkflow(foundry, workflow, { prompt: "go" });
+      void running.catch(() => undefined);
+      await Promise.race([
+        ready,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("worker did not start")), 15_000),
+        ),
+      ]);
       expect(foundry.instanceID).toBeTypeOf("string");
       const sidecarName = `foundry-${foundry.instanceID}-broker`;
+      docker(["kill", "--signal=SIGSTOP", sidecarName]);
+      await expect(running).rejects.toThrow(/timed out/);
       await pollUntil("sidecar backstop removal", 8_000, 100, () => {
         try {
           inspectContainer(sidecarName);
@@ -2558,6 +2586,10 @@ export async function run() {
       try {
         await foundry?.close();
       } catch {}
+      if (server !== undefined) {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server!.close(() => resolve()));
+      }
       rmSync(workspace, { recursive: true, force: true });
     }
   }, 900_000);
