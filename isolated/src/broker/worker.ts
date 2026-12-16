@@ -228,6 +228,7 @@ async function handleInvoke(message: InvokeMessage): Promise<void> {
     if (handler === undefined) {
       throw new Error(`Sidecar module does not export function "${message.exportName}"`);
     }
+    if (controller.signal.aborted) throw abortError();
     const credentials: Record<string, string> = Object.create(null) as Record<string, string>;
     for (const [key, value] of Object.entries(message.credentials ?? {})) {
       if (typeof value === "string") credentials[key] = value;
@@ -279,7 +280,10 @@ async function handleInvoke(message: InvokeMessage): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  process.on("disconnect", () => process.exit(0));
+  process.on("disconnect", () => {
+    activeAbort?.abort();
+    process.exit(0);
+  });
   process.on("SIGTERM", () => {
     if (activeAbort !== undefined) activeAbort.abort();
     else process.exit(143);

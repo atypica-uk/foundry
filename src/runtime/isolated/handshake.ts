@@ -197,7 +197,6 @@ export function performServerHandshake(
   });
 }
 
-
 /**
  * Performs the host side of a mutual handshake: the host challenges first,
  * then the peer challenges back so the sidecar proves the token in both

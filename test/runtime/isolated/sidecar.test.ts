@@ -1,7 +1,9 @@
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server as NetServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { runBrokerSidecar } from "../../../isolated/src/broker/sidecar";
 import { performMutualServerHandshake } from "../../../src/runtime/isolated/handshake";
@@ -243,6 +245,22 @@ async function waitForFile(file: string, timeoutMs = 3_000): Promise<string> {
   }
 }
 
+async function waitForFileContent(
+  file: string,
+  expected: string,
+  timeoutMs = 3_000,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      const content = readFileSync(file, "utf8");
+      if (content === expected) return content;
+    } catch {}
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${expected} in ${file}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 async function isAlive(pid: number): Promise<boolean> {
   try {
     process.kill(pid, 0);
@@ -276,6 +294,13 @@ export async function run(input, context) {
       agentID: context.agentID,
       callID: context.callID,
       heapFlag: process.execArgv.find((arg) => arg.startsWith("--max-old-space-size=")) ?? null,
+      envKeys: Object.keys(process.env).filter(
+        (key) => key !== "NODE_CHANNEL_FD" && key !== "__CF_USER_TEXT_ENCODING",
+      ).length,
+      hasPathEnv: Object.hasOwn(process.env, "PATH"),
+      argvHasSecrets: process.argv.some(
+        (arg) => arg.includes("credential-secret") || arg.includes("egress-token"),
+      ),
     }),
   };
 }
@@ -329,6 +354,28 @@ export async function run(input) {
   await new Promise(() => {});
 }
 `;
+
+const detachedResultModule = `
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+export async function run(input) {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+    detached: true,
+  });
+  writeFileSync(input.pidFile, JSON.stringify({ worker: process.pid, child: child.pid }));
+  return { content: "done" };
+}
+`;
+
+const hangingValidationModule = `
+await new Promise(() => {});
+export async function run() {
+  return { content: "never" };
+}
+`;
+
+const syntaxErrorModule = "export async function run( {";
 
 describe("broker sidecar supervisor", () => {
   it("mutually authenticates, validates modules and forwards calls with options, credentials and clipped frames", async () => {
@@ -388,6 +435,9 @@ describe("broker sidecar supervisor", () => {
       agentID: "worker",
       callID: "call_1",
       heapFlag: "--max-old-space-size=24",
+      envKeys: 0,
+      hasPathEnv: false,
+      argvHasSecrets: false,
     });
 
     host.send(
@@ -585,11 +635,13 @@ describe("broker sidecar supervisor", () => {
       modules: {
         "signal.mjs": signalModule,
         "detached.mjs": detachedModule,
+        "detached-result.mjs": detachedResultModule,
         "hang.mjs": hangModule,
       },
       tools: {
         signal: { module: "signal.mjs", export: "run" },
         detached: { module: "detached.mjs", export: "run" },
+        detachedReturn: { module: "detached-result.mjs", export: "run" },
         hang: { module: "hang.mjs", export: "run" },
       },
       sidecar: { cancelGraceMs: 100, maxWorkers: 2 },
@@ -601,6 +653,7 @@ describe("broker sidecar supervisor", () => {
       pairs: [
         { tool: "signal", module: "signal.mjs", export: "run" },
         { tool: "detached", module: "detached.mjs", export: "run" },
+        { tool: "detachedReturn", module: "detached-result.mjs", export: "run" },
       ],
     });
     expect(await host.frames.next()).toMatchObject({ type: "validated", ok: true });
@@ -638,7 +691,264 @@ describe("broker sidecar supervisor", () => {
       expect(await host.frames.next()).toEqual({ type: "cancelled", id: "call_detached" });
       await waitForDead(pids.worker);
       await waitForDead(pids.child);
+
+      const detachedResultFile = path.join(host.root, "detached-result.json");
+      host.send(
+        callFrame({
+          id: "call_detached_result",
+          tool: "detachedReturn",
+          input: { pidFile: detachedResultFile },
+          deadlineMs: 5_000,
+        }),
+      );
+      const resultPids = await waitForJsonFile<{
+        worker: number;
+        child: number;
+      }>(detachedResultFile);
+      expect(await host.frames.next()).toMatchObject({
+        type: "result",
+        id: "call_detached_result",
+        result: { content: "done" },
+      });
+      await waitForDead(resultPids.worker);
+      await waitForDead(resultPids.child);
     }
+  });
+
+  it("aborts active handlers and reaps detached descendants on control-channel loss", async () => {
+    const host = await startHost({
+      modules: {
+        "signal.mjs": signalModule,
+        "detached.mjs": detachedModule,
+      },
+      tools: {
+        signal: { module: "signal.mjs", export: "run" },
+        detached: { module: "detached.mjs", export: "run" },
+      },
+      sidecar: { cancelGraceMs: 100, maxWorkers: 2 },
+    });
+    expect(await host.frames.next()).toEqual({ type: "ready" });
+    host.send({
+      type: "validate",
+      id: "validate_shutdown",
+      pairs: [
+        { tool: "signal", module: "signal.mjs", export: "run" },
+        { tool: "detached", module: "detached.mjs", export: "run" },
+      ],
+    });
+    expect(await host.frames.next()).toMatchObject({ type: "validated", ok: true });
+    const signalFile = path.join(host.root, "signal-channel-loss.txt");
+    host.send(
+      callFrame({
+        id: "call_channel_signal",
+        tool: "signal",
+        input: { file: signalFile },
+        deadlineMs: 5_000,
+      }),
+    );
+    expect(await waitForFile(signalFile)).toBe("started");
+    let pids: { worker: number; child: number } | undefined;
+    if (existsSync("/proc/self")) {
+      const detachedFile = path.join(host.root, "detached-channel-loss.json");
+      host.send(
+        callFrame({
+          id: "call_channel_detached",
+          tool: "detached",
+          input: { pidFile: detachedFile },
+          deadlineMs: 5_000,
+        }),
+      );
+      pids = await waitForJsonFile<{ worker: number; child: number }>(detachedFile);
+    }
+    host.socket.destroy();
+    expect(await waitForFileContent(signalFile, "aborted")).toBe("aborted");
+    await host.runPromise;
+    if (pids !== undefined) {
+      await waitForDead(pids.worker);
+      await waitForDead(pids.child);
+    }
+  });
+
+  it("aborts active handlers on malformed host frames and rejects malformed call/validation fields", async () => {
+    const invalidFrames: unknown[] = [
+      callFrame({ tool: "x".repeat(300) }),
+      callFrame({ id: "bad id" }),
+      callFrame({ callID: "bad id" }),
+      callFrame({ egressToken: "bad token" }),
+      callFrame({ credentials: { bad: "value" } }),
+      callFrame({ credentials: { API_KEY: "x".repeat(4097) } }),
+      callFrame({
+        credentials: Object.fromEntries(
+          Array.from({ length: 17 }, (_, index) => [`KEY_${index}`, "value"]),
+        ),
+      }),
+      {
+        type: "validate",
+        id: "v",
+        pairs: Array.from({ length: 257 }, () => ({
+          tool: "lookup",
+          module: "lookup.mjs",
+          export: "run",
+        })),
+      },
+      {
+        type: "validate",
+        id: "v",
+        pairs: [{ tool: "lookup", module: "../lookup.mjs", export: "run" }],
+      },
+    ];
+    for (const invalid of invalidFrames) {
+      const host = await startHost({
+        modules: { "lookup.mjs": lookupModule },
+        tools: { lookup: { module: "lookup.mjs", export: "run" } },
+      });
+      expect(await host.frames.next()).toEqual({ type: "ready" });
+      host.send(invalid);
+      await expect(host.frames.next()).rejects.toThrow(/closed/);
+      await host.runPromise;
+    }
+
+    const activeHost = await startHost({
+      modules: { "signal.mjs": signalModule },
+      tools: { signal: { module: "signal.mjs", export: "run" } },
+      sidecar: { cancelGraceMs: 100 },
+    });
+    expect(await activeHost.frames.next()).toEqual({ type: "ready" });
+    const signalFile = path.join(activeHost.root, "signal-malformed.txt");
+    activeHost.send(
+      callFrame({
+        id: "call_malformed_signal",
+        tool: "signal",
+        input: { file: signalFile },
+        deadlineMs: 5_000,
+      }),
+    );
+    expect(await waitForFile(signalFile)).toBe("started");
+    activeHost.send({ type: "not-a-frame" });
+    await expect(activeHost.frames.next()).rejects.toThrow(/closed/);
+    expect(await waitForFileContent(signalFile, "aborted")).toBe("aborted");
+    await activeHost.runPromise;
+  });
+
+  it("closes the channel fail-closed on duplicate active call ids", async () => {
+    const host = await startHost({
+      modules: { "signal.mjs": signalModule },
+      tools: { signal: { module: "signal.mjs", export: "run" } },
+      sidecar: { cancelGraceMs: 100 },
+    });
+    expect(await host.frames.next()).toEqual({ type: "ready" });
+    const signalFile = path.join(host.root, "signal-duplicate.txt");
+    host.send(
+      callFrame({
+        id: "call_duplicate",
+        tool: "signal",
+        input: { file: signalFile },
+        deadlineMs: 5_000,
+      }),
+    );
+    expect(await waitForFile(signalFile)).toBe("started");
+    host.send(
+      callFrame({
+        id: "call_duplicate",
+        tool: "signal",
+        input: { file: path.join(host.root, "second-signal.txt") },
+        deadlineMs: 5_000,
+      }),
+    );
+    await expect(host.frames.next()).rejects.toThrow(/closed/);
+    expect(await waitForFileContent(signalFile, "aborted")).toBe("aborted");
+    await host.runPromise;
+  });
+
+  it("fails hanging and syntax-error validation without killing the supervisor", async () => {
+    const host = await startHost({
+      modules: {
+        "hanging.mjs": hangingValidationModule,
+        "syntax.mjs": syntaxErrorModule,
+        "lookup.mjs": lookupModule,
+      },
+      tools: {
+        hanging: { module: "hanging.mjs", export: "run" },
+        syntax: { module: "syntax.mjs", export: "run" },
+        lookup: { module: "lookup.mjs", export: "run" },
+      },
+      sidecar: { validationTimeoutMs: 150 },
+    });
+    expect(await host.frames.next()).toEqual({ type: "ready" });
+    host.send({
+      type: "validate",
+      id: "validate_timeout",
+      pairs: [{ tool: "hanging", module: "hanging.mjs", export: "run" }],
+    });
+    expect(await host.frames.next()).toMatchObject({
+      type: "validated",
+      id: "validate_timeout",
+      ok: false,
+      message: expect.stringMatching(/timed out/i),
+    });
+    host.send({
+      type: "validate",
+      id: "validate_syntax",
+      pairs: [{ tool: "syntax", module: "syntax.mjs", export: "run" }],
+    });
+    const syntax = await host.frames.next();
+    expect(syntax).toMatchObject({ type: "validated", id: "validate_syntax", ok: false });
+    expect(Buffer.byteLength(String(syntax.message), "utf8")).toBeLessThanOrEqual(8192);
+    host.send({
+      type: "validate",
+      id: "validate_after",
+      pairs: [{ tool: "lookup", module: "lookup.mjs", export: "run" }],
+    });
+    expect(await host.frames.next()).toEqual({
+      type: "validated",
+      id: "validate_after",
+      ok: true,
+    });
+  });
+
+  it("aborts the active handler when the worker IPC channel disconnects", async () => {
+    const root = mkdtempSync(path.join(SHORT_TMP, "foundry-worker-disconnect-"));
+    roots.push(root);
+    const modulePath = path.join(root, "signal.mjs");
+    writeFileSync(modulePath, signalModule);
+    const signalFile = path.join(root, "signal.txt");
+    const compiled = new URL("../../../isolated/dist/broker/worker.js", import.meta.url);
+    const source = new URL("../../../isolated/src/broker/worker.ts", import.meta.url);
+    const workerScript = fileURLToPath(existsSync(compiled) ? compiled : source);
+    const child = spawn(process.execPath, [workerScript], {
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+      env: {},
+    });
+    cleanups.push(async () => {
+      child.kill("SIGKILL");
+    });
+    await new Promise<void>((resolve, reject) => {
+      child.once("spawn", () => resolve());
+      child.once("error", reject);
+    });
+    const exited = new Promise<void>((resolve) =>
+      child.once("exit", () => resolve()),
+    );
+    child.send({
+      type: "invoke",
+      modulePath,
+      exportName: "run",
+      options: undefined,
+      input: { file: signalFile },
+      credentials: {},
+      egressToken: "egress-token",
+      socketPath: path.join(root, "egress.sock"),
+      maxOutputBytes: 4096,
+      runID: "run_1",
+      sessionID: "ses_1",
+      agentID: "worker",
+      callID: "call_1",
+      deadlineMs: 5_000,
+    });
+    expect(await waitForFileContent(signalFile, "started")).toBe("started");
+    child.disconnect();
+    expect(await waitForFileContent(signalFile, "aborted")).toBe("aborted");
+    await exited;
   });
 
   it("closes the control channel fail-closed on malformed host frames", async () => {

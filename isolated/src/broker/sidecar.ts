@@ -16,7 +16,20 @@ const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000;
 const MAX_PROGRESS_BYTES = 4 * 1024;
 const MAX_ERROR_BYTES = 8 * 1024;
 const MAX_HOST_FRAME_BYTES = 6 * 1_048_576 + 192 * 1024;
-const MAX_CALL_ID_LENGTH = 128;
+const MAX_ID_LENGTH = 128;
+const MAX_TOOL_NAME_LENGTH = 256;
+const MAX_MODULE_NAME_LENGTH = 256;
+const MAX_EXPORT_LENGTH = 128;
+const MAX_EGRESS_TOKEN_LENGTH = 256;
+const MAX_CREDENTIAL_KEYS = 16;
+const MAX_CREDENTIAL_BYTES = 4 * 1024;
+const MAX_CREDENTIAL_TOTAL_BYTES = 64 * 1024;
+const MAX_VALIDATE_PAIRS = 256;
+const ID_PATTERN = /^[A-Za-z0-9_.:-]+$/;
+const TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
+const EXPORT_PATTERN = /^(?:default|[A-Za-z_$][A-Za-z0-9_$]*)$/;
+const CREDENTIAL_KEY_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+const EGRESS_TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 interface ManifestTool {
   module: string;
@@ -150,6 +163,7 @@ function loadManifest(file: string, modulesDir: string): Manifest {
   >;
   for (const [name, raw] of Object.entries(parsed.tools)) {
     if (
+      !validToolName(name) ||
       !isRecord(raw) ||
       typeof raw.module !== "string" ||
       raw.module === "" ||
@@ -229,20 +243,50 @@ function attachFrameReader(
   });
 }
 
+function validId(value: unknown): value is string {
+  return typeof value === "string" && value.length <= MAX_ID_LENGTH && ID_PATTERN.test(value);
+}
+
+function validToolName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= MAX_TOOL_NAME_LENGTH &&
+    TOOL_NAME_PATTERN.test(value)
+  );
+}
+
+function validModuleName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value !== "" &&
+    value.length <= MAX_MODULE_NAME_LENGTH &&
+    !value.includes("/") &&
+    !value.includes("\\") &&
+    !value.includes("..") &&
+    !/[\s\u0000-\u001f\u007f]/.test(value)
+  );
+}
+
+function validExportName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= MAX_EXPORT_LENGTH &&
+    EXPORT_PATTERN.test(value)
+  );
+}
+
 function parseValidate(value: unknown): ValidateFrame | undefined {
-  if (!isRecord(value) || value.type !== "validate") return undefined;
-  if (typeof value.id !== "string" || value.id === "" || value.id.length > MAX_CALL_ID_LENGTH) {
-    return undefined;
-  }
-  if (!Array.isArray(value.pairs) || !value.pairs.every((entry) => isRecord(entry))) {
+  if (!isRecord(value) || value.type !== "validate" || !validId(value.id)) return undefined;
+  if (!Array.isArray(value.pairs) || value.pairs.length > MAX_VALIDATE_PAIRS) {
     return undefined;
   }
   const pairs: ValidatePair[] = [];
   for (const entry of value.pairs) {
     if (
-      typeof entry.tool !== "string" ||
-      typeof entry.module !== "string" ||
-      typeof entry.export !== "string"
+      !isRecord(entry) ||
+      !validToolName(entry.tool) ||
+      !validModuleName(entry.module) ||
+      !validExportName(entry.export)
     ) {
       return undefined;
     }
@@ -254,17 +298,15 @@ function parseValidate(value: unknown): ValidateFrame | undefined {
 function parseCall(value: unknown): CallFrame | undefined {
   if (!isRecord(value) || value.type !== "call") return undefined;
   if (
-    typeof value.id !== "string" ||
-    value.id === "" ||
-    value.id.length > MAX_CALL_ID_LENGTH ||
-    typeof value.tool !== "string" ||
-    value.tool === "" ||
-    typeof value.runID !== "string" ||
-    typeof value.sessionID !== "string" ||
-    typeof value.agentID !== "string" ||
-    typeof value.callID !== "string" ||
+    !validId(value.id) ||
+    !validToolName(value.tool) ||
+    !validId(value.runID) ||
+    !validId(value.sessionID) ||
+    !validId(value.agentID) ||
+    !validId(value.callID) ||
     typeof value.egressToken !== "string" ||
-    value.egressToken === "" ||
+    value.egressToken.length > MAX_EGRESS_TOKEN_LENGTH ||
+    !EGRESS_TOKEN_PATTERN.test(value.egressToken) ||
     typeof value.deadlineMs !== "number" ||
     !Number.isFinite(value.deadlineMs) ||
     value.deadlineMs <= 0 ||
@@ -274,9 +316,22 @@ function parseCall(value: unknown): CallFrame | undefined {
   ) {
     return undefined;
   }
-  const credentials: Record<string, string> = {};
-  for (const [key, entry] of Object.entries(value.credentials)) {
-    if (typeof entry !== "string") return undefined;
+  const credentialEntries = Object.entries(value.credentials);
+  if (credentialEntries.length > MAX_CREDENTIAL_KEYS) return undefined;
+  let credentialTotal = 0;
+  const credentials = Object.create(null) as Record<string, string>;
+  for (const [key, entry] of credentialEntries) {
+    if (
+      !CREDENTIAL_KEY_PATTERN.test(key) ||
+      typeof entry !== "string" ||
+      entry.trim() === ""
+    ) {
+      return undefined;
+    }
+    const bytes = Buffer.byteLength(entry, "utf8");
+    if (bytes > MAX_CREDENTIAL_BYTES) return undefined;
+    credentialTotal += bytes;
+    if (credentialTotal > MAX_CREDENTIAL_TOTAL_BYTES) return undefined;
     credentials[key] = entry;
   }
   return {
@@ -299,13 +354,7 @@ function parseHostFrame(value: unknown): HostFrame | undefined {
   if (validate !== undefined) return validate;
   const call = parseCall(value);
   if (call !== undefined) return call;
-  if (
-    isRecord(value) &&
-    value.type === "cancel" &&
-    typeof value.id === "string" &&
-    value.id !== "" &&
-    value.id.length <= MAX_CALL_ID_LENGTH
-  ) {
+  if (isRecord(value) && value.type === "cancel" && validId(value.id)) {
     return { type: "cancel", id: value.id };
   }
   return undefined;
@@ -440,9 +489,9 @@ function waitForClose(child: ChildProcess, milliseconds: number): Promise<boolea
 async function terminateWorkerGroup(
   child: ChildProcess,
   graceMs: number,
+  descendants: Set<number> = new Set(),
 ): Promise<boolean> {
   const rootPid = child.pid;
-  const descendants = new Set<number>();
   if (rootPid !== undefined) collectDescendants(rootPid, descendants);
   const signalAll = (signal: NodeJS.Signals): void => {
     killGroup(child, signal);
@@ -514,6 +563,24 @@ export async function runBrokerSidecar(
   const closed = new Promise<void>((resolve) => {
     resolveClosed = resolve;
   });
+  const terminations = new Map<
+    ChildProcess,
+    { promise: Promise<boolean>; descendants: Set<number> }
+  >();
+  const seenCallIds = new Set<string>();
+  const terminateChild = (child: ChildProcess, sendAbort: boolean): Promise<boolean> => {
+    const existing = terminations.get(child);
+    if (existing !== undefined) return existing.promise;
+    if (sendAbort) {
+      try {
+        if (child.connected) child.send({ type: "abort" });
+      } catch {}
+    }
+    const descendants = new Set<number>();
+    const promise = terminateWorkerGroup(child, resolved.cancelGraceMs, descendants);
+    terminations.set(child, { promise, descendants });
+    return promise;
+  };
 
   const write = (value: unknown): void => {
     if (socket.destroyed || socket.writableEnded) return;
@@ -533,7 +600,7 @@ export async function runBrokerSidecar(
       code: "RUN_FAILED",
       message: clipUtf8(message, MAX_ERROR_BYTES),
     });
-    if (entry.child !== undefined) killGroup(entry.child, "SIGKILL");
+    if (entry.child !== undefined) void terminateChild(entry.child, false);
     startNext();
   };
 
@@ -559,7 +626,7 @@ export async function runBrokerSidecar(
         type: "error",
         id: entry.id,
         code: "RUN_FAILED",
-        message: `Unknown brokered tool "${call.tool}"`,
+        message: clipUtf8(`Unknown brokered tool "${call.tool}"`, MAX_ERROR_BYTES),
       });
       startNext();
       return;
@@ -590,8 +657,8 @@ export async function runBrokerSidecar(
         });
         return;
       }
-      if (raw.type === "result" && isRecord(raw.result)) {
-        if (typeof raw.result.content !== "string") {
+      if (raw.type === "result") {
+        if (!isRecord(raw.result) || typeof raw.result.content !== "string") {
           failEntry(entry, `Brokered tool "${entry.tool}" returned an invalid result`);
           return;
         }
@@ -615,7 +682,7 @@ export async function runBrokerSidecar(
             ...(raw.result.isError === true ? { isError: true } : {}),
           },
         });
-        killGroup(child, "SIGKILL");
+        void terminateChild(child, false);
         startNext();
         return;
       }
@@ -626,6 +693,7 @@ export async function runBrokerSidecar(
             ? raw.message
             : `Brokered tool "${entry.tool}" failed`,
         );
+        return;
       }
     });
     child.on("error", (error) => {
@@ -704,10 +772,7 @@ export async function runBrokerSidecar(
     }
     if (entry.timer !== undefined) clearTimeout(entry.timer);
     const child = entry.child;
-    try {
-      if (child.connected) child.send({ type: "abort" });
-    } catch {}
-    const promise = terminateWorkerGroup(child, resolved.cancelGraceMs).then((confirmed) => {
+    const promise = terminateChild(child, true).then((confirmed) => {
       entry.completed = true;
       entry.state = "done";
       active.delete(entry.id);
@@ -725,7 +790,7 @@ export async function runBrokerSidecar(
         }
         startNext();
       } else {
-        shutdown();
+        void shutdown();
       }
       return confirmed;
     });
@@ -752,17 +817,17 @@ export async function runBrokerSidecar(
       write({ type: "cancelled", id });
       return;
     }
-    if (entry.abortPromise !== undefined) {
-      void entry.abortPromise.then((confirmed) => {
-        if (confirmed) write({ type: "cancelled", id });
-      });
-      return;
-    }
+    if (entry.abortPromise !== undefined) return;
     void abortEntry(entry, "cancel");
   };
 
   const handleCall = (callFrame: CallFrame): void => {
     if (closing) return;
+    if (seenCallIds.has(callFrame.id)) {
+      void shutdown();
+      return;
+    }
+    seenCallIds.add(callFrame.id);
     const entry: WorkerEntry = {
       id: callFrame.id,
       tool: callFrame.tool,
@@ -795,6 +860,9 @@ export async function runBrokerSidecar(
   };
 
   const validatePair = (pair: ValidatePair): Promise<{ ok: boolean; message?: string }> => {
+    if (closing) {
+      return Promise.resolve({ ok: false, message: "Broker sidecar is closing" });
+    }
     const tool = manifest.tools[pair.tool];
     if (
       tool === undefined ||
@@ -825,7 +893,7 @@ export async function runBrokerSidecar(
         settled = true;
         clearTimeout(timer);
         validationChildren.delete(child);
-        killGroup(child, "SIGKILL");
+        void terminateChild(child, false);
         resolve(result);
       };
       const timer = setTimeout(() => {
@@ -879,27 +947,34 @@ export async function runBrokerSidecar(
   };
 
   const handleValidate = async (validateFrame: ValidateFrame): Promise<void> => {
+    if (closing) return;
     const seen = new Set<string>();
     for (const pair of validateFrame.pairs) {
+      if (closing) return;
       const key = `${pair.module}\u0000${pair.export}`;
       if (seen.has(key)) continue;
       seen.add(key);
       const result = await validatePair(pair);
+      if (closing) return;
       if (!result.ok) {
         write({
           type: "validated",
           id: validateFrame.id,
           ok: false,
-          message: result.message ?? "Sidecar bundle validation failed",
+          message: clipUtf8(
+            result.message ?? "Sidecar bundle validation failed",
+            MAX_ERROR_BYTES,
+          ),
         });
         return;
       }
     }
-    write({ type: "validated", id: validateFrame.id, ok: true });
+    if (!closing) write({ type: "validated", id: validateFrame.id, ok: true });
   };
 
-  const shutdown = (): void => {
-    if (closing) return;
+  let shutdownPromise: Promise<void> | undefined;
+  const shutdown = (): Promise<void> => {
+    if (shutdownPromise !== undefined) return shutdownPromise;
     closing = true;
     for (const entry of queue) {
       if (entry.timer !== undefined) clearTimeout(entry.timer);
@@ -907,23 +982,44 @@ export async function runBrokerSidecar(
       entry.state = "done";
     }
     queue.length = 0;
-    for (const entry of active.values()) {
+    const activeEntries = [...active.values()];
+    for (const entry of activeEntries) {
       if (entry.timer !== undefined) clearTimeout(entry.timer);
-      if (entry.child !== undefined) killGroup(entry.child, "SIGKILL");
       entry.completed = true;
+      entry.state = "done";
     }
-    for (const child of validationChildren) killGroup(child, "SIGKILL");
+    const validationEntries = [...validationChildren];
     validationChildren.clear();
     active.clear();
     calls.clear();
+    const pending = new Set<Promise<boolean>>();
+    for (const entry of activeEntries) {
+      if (entry.child !== undefined) pending.add(terminateChild(entry.child, true));
+    }
+    for (const child of validationEntries) pending.add(terminateChild(child, false));
+    for (const record of terminations.values()) pending.add(record.promise);
     socket.destroy();
-    resolveClosed();
+    shutdownPromise = (async () => {
+      await Promise.allSettled([...pending]);
+      for (const [child, record] of terminations) {
+        const confirmed = await record.promise.catch(() => false);
+        if (confirmed) continue;
+        killGroup(child, "SIGKILL");
+        for (const pid of record.descendants) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {}
+        }
+      }
+      resolveClosed();
+    })();
+    return shutdownPromise;
   };
 
   const onFrame = (raw: unknown): void => {
     const parsed = parseHostFrame(raw);
     if (parsed === undefined) {
-      shutdown();
+      void shutdown();
       return;
     }
     if (parsed.type === "validate") {
@@ -937,10 +1033,12 @@ export async function runBrokerSidecar(
     handleCancel(parsed.id);
   };
 
-  attachFrameReader(socket, onFrame, () => shutdown());
-  socket.on("close", () => shutdown());
-  socket.on("error", () => shutdown());
-  const onSignal = (): void => shutdown();
+  attachFrameReader(socket, onFrame, () => void shutdown());
+  socket.on("close", () => void shutdown());
+  socket.on("error", () => void shutdown());
+  const onSignal = (): void => {
+    void shutdown();
+  };
   process.once("SIGTERM", onSignal);
   process.once("SIGINT", onSignal);
   socket.resume();
