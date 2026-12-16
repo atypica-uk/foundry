@@ -15,9 +15,10 @@ The contract has three kinds:
 
 Provider routes are active in isolated mode and accept a static key or a
 host-side `getToken` credential source. Brokered tools give an isolated agent a
-narrow, host-executed capability without network access or credentials in the
-agent container. Both kinds are rejected in embedded/client mode rather than
-silently ignored.
+narrow capability without network access or credentials in the agent container;
+the default sidecar mode executes handlers in a separate networkless broker
+container, with an explicit host-mode compatibility path. Both kinds are
+rejected in embedded/client mode rather than silently ignored.
 
 ## Declaring a plugin
 
@@ -205,13 +206,13 @@ const httpGet = definePlugin({
         module: "/opt/foundry-plugins/http-get/bundle.mjs",
         export: "run",
         options: { maxBytes: 128 * 1024 },
-        credentials: { API_KEY: process.env.DOCS_API_KEY },
+        credentials: { API_KEY: process.env.DOCS_API_KEY ?? "replace-with-docs-token" },
       },
     },
   ],
 });
 
-// Optional sidecar handler bundle (bundle.mjs) shape:
+// Sidecar handler bundle (bundle.mjs) shape:
 export async function run(input, context) {
   context.progress("fetching");
   const response = await context.fetch(
@@ -225,6 +226,9 @@ export async function run(input, context) {
   defaults to `runtime.broker.mode: "sidecar"` and rejects an execute-only tool
   with `INVALID_DESCRIPTOR` naming the tool; select `mode: "host"` only for the
   v1 compatibility path described below.
+- Brokered tool names must be unique within a plugin, must not duplicate or
+  shadow built-in/custom tools, and must be declared by the active agent's
+  `tools` list (within its capability set) before that agent can call them.
 - `sidecar.module` is an absolute regular file, at most 4 MiB, copied into the
   broker's read-only module directory as a self-contained ESM bundle. Relative
   or external imports that are not present in the image fail validation. The

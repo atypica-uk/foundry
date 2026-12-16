@@ -112,7 +112,20 @@ describe("workflow sidecar tool steps", () => {
     const modulePath = path.join(root, "handler.mjs");
     writeFileSync(
       modulePath,
-      `export async function run(input, context) { const response = await context.fetch(input.url); return { content: await response.text() }; }\n`,
+      `export async function run(input, context) {
+        const response = await context.fetch(input.url);
+        return {
+          content: JSON.stringify({
+            body: await response.text(),
+            options: context.options,
+            token: context.credentials.API_KEY,
+            runID: context.runID,
+            sessionID: context.sessionID,
+            agentID: context.agentID,
+            callID: context.callID,
+          }),
+        };
+      }\n`,
     );
     const calls: string[][] = [];
     const sidecarTasks: Promise<void>[] = [];
@@ -206,7 +219,16 @@ describe("workflow sidecar tool steps", () => {
     }
     expect(executorStarts).toBe(0);
     expect(reapCalls).toBe(1);
-    expect(result?.artifacts.found).toBe("workflow-body");
+    const forwarded = JSON.parse(String(result?.artifacts.found)) as Record<string, unknown>;
+    expect(forwarded).toMatchObject({
+      body: "workflow-body",
+      options: { source: "docs" },
+      token: "credential-secret",
+      agentID: "workflow",
+    });
+    expect(String(forwarded.runID)).toMatch(/^wf_/);
+    expect(forwarded.sessionID).toBe(forwarded.runID);
+    expect(String(forwarded.callID)).toMatch(/^tool_/);
     expect(result?.usage?.brokerEgressBytes).toBe(Buffer.byteLength("workflow-body"));
     expect(usageToJson(result!.usage!)).toMatchObject({
       brokerEgressBytes: Buffer.byteLength("workflow-body"),
@@ -214,8 +236,19 @@ describe("workflow sidecar tool steps", () => {
     expect(events.some((event) => event.type === "tool.failed")).toBe(false);
     expect(calls.filter((args) => args[0] === "run")).toHaveLength(1);
 
+    const instanceID = foundry.instanceID!;
+    expect(instanceID).toBeDefined();
+    const brokerName = `foundry-${instanceID}-broker`;
+    expect(
+      readdirSync(ipcRoot).some((name) => name.startsWith(`foundry-broker-${instanceID}-`)),
+    ).toBe(true);
     await foundry.close();
-    expect(calls.some((args) => args[0] === "rm" && args.includes("--name") === false && args.includes("-f"))).toBe(true);
+    expect(
+      calls.some(
+        (args) => args[0] === "rm" && args.includes("-f") && args.includes(brokerName),
+      ),
+    ).toBe(true);
+    expect(readdirSync(ipcRoot)).toEqual([]);
   });
 
   it("caches a lazy sidecar startup failure and never starts the executor", async () => {

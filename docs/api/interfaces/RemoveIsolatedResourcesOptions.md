@@ -38,4 +38,5 @@ The per-instance ID exposed by `Foundry.instanceID`.
 
 > `optional` **ipcRoots?**: readonly `string`[]
 
-Roots to scan for `foundry-ipc-<instanceID>-*` directories; defaults to the executor roots.
+Roots to scan for `foundry-ipc-<instanceID>-*` and
+`foundry-broker-<instanceID>-*` directories; defaults to the executor roots.

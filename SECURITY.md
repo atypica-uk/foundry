@@ -203,8 +203,9 @@ manifest, modules or credentials. Sidecar options are non-secret JSON and
 credential values live only in host/per-call memory, never in sidecar files,
 argv, environment, agent container or core diagnostics/events; handler-authored
 output is untrusted plugin output and can still echo values. Brokered tools are
-optional; a tool-only workflow starts the broker runtime lazily without an agent or proxy container. Explicit `runtime.broker.mode:
-"host"` keeps the legacy host-handler model with its documented residuals.
+optional; a tool-only workflow starts the broker runtime lazily without an agent
+or proxy container. Explicit `runtime.broker.mode: "host"` keeps the legacy
+host-handler model with its documented residuals.
 Startup pulls the packaged digest-pinned image when it is absent (unless
 `runtime.pull` is false), never pulls a custom image, and fails closed with
 `RUNTIME_BOOT_FAILED` unless the guard, broker plugin (when active), sidecar

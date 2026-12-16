@@ -19,7 +19,10 @@ export interface RemoveIsolatedResourcesOptions {
   instanceID: string;
   /** The container CLI executable; defaults to `docker`. */
   containerCommand?: string;
-  /** Roots to scan for `foundry-ipc-<instanceID>-*` directories; defaults to the executor roots. */
+  /**
+   * Roots to scan for `foundry-ipc-<instanceID>-*` and
+   * `foundry-broker-<instanceID>-*` directories; defaults to the executor roots.
+   */
   ipcRoots?: readonly string[];
   /** The per-command deadline; defaults to 30 seconds. */
   commandTimeoutMs?: number;

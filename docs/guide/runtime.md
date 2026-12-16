@@ -169,15 +169,17 @@ const foundry = await createFoundry({
   where the checkout must not change.
 - **Lifetime.** Containers, the network and the IPC directory are removed by
   `foundry.close()`, and on `SIGINT`/`SIGTERM`. An isolated `Foundry` also reaps
-  leftovers at startup: labelled containers and networks whose `foundry.owner`
-  PID is dead, and `foundry-ipc-*` directories whose recorded owner is dead or,
-  when no owner file exists, older than 24 hours. Reaping is best-effort. A hard
+  leftovers at startup: labelled containers (including the broker sidecar) and
+  networks whose `foundry.owner` PID is dead, and `foundry-ipc-*` or
+  `foundry-broker-*` directories whose recorded owner is dead or, when no owner
+  file exists, older than 24 hours. Reaping is best-effort. A hard
   kill (`SIGKILL`, crash or host reboot) can still leave labelled resources or an
   IPC directory behind until the next startup or manual cleanup; the IPC
   directory contains `proxy.env`, so do not leave it indefinitely.
 - **Instance ID, labels and standalone cleanup.** `foundry.instanceID` is
-  available after the isolated executor starts (and is `undefined` in embedded
-  or client mode). Add caller labels with `runtime.labels`; keys must not start
+  available after the isolated executor or broker sidecar runtime starts (and
+  is `undefined` in embedded or client mode). Add caller labels with
+  `runtime.labels`; keys must not start
   with `foundry.`. For a supervisor that cannot await `foundry.close()` — for
   example a watchdog in another process after the host is wedged — capture the
   instance ID and call the standalone, idempotent helper:
@@ -188,9 +190,10 @@ const foundry = await createFoundry({
   await removeIsolatedResources({ instanceID, containerCommand: "docker" });
   ```
 
-  It removes `foundry-<instanceID>-agent`, `foundry-<instanceID>-proxy`, the
-  matching network and the `foundry-ipc-<instanceID>-*` directory. It is
-  best-effort and does not check whether the owner process is still alive.
+  It removes `foundry-<instanceID>-agent`, `foundry-<instanceID>-proxy`,
+  `foundry-<instanceID>-broker`, the matching network and the
+  `foundry-ipc-<instanceID>-*` and `foundry-broker-<instanceID>-*` directories.
+  It is best-effort and does not check whether the owner process is still alive.
 - **Image.** The published package defaults to
   `ghcr.io/atypica-uk/foundry-isolated@sha256:...`; the digest is pinned in
   `src/isolated-image.json` and matches the package version. If the image is
