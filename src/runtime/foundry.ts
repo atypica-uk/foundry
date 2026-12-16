@@ -472,6 +472,16 @@ export async function createFoundry(
 ): Promise<Foundry> {
   const retry = resolveRetryConfig(config.retry);
   const mode = config.runtime?.mode ?? "embedded";
+  if (
+    mode !== "isolated" &&
+    config.runtime !== undefined &&
+    Object.hasOwn(config.runtime, "broker")
+  ) {
+    throw new FoundryError({
+      code: "INVALID_DESCRIPTOR",
+      message: `"runtime.broker" is supported in isolated mode only, not ${mode} mode`,
+    });
+  }
   const hostCapture: ResolvedHostCaptureConfig | undefined =
     mode === "isolated"
       ? undefined

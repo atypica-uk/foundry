@@ -88,8 +88,10 @@ function makeResolved(overrides: Partial<ResolvedIsolatedConfig> = {}): Resolved
       },
     },
     credentials: { openai: "sk-provider-secret" },
+    broker: { mode: "host", memoryMb: 512, cpus: 1, pidsLimit: 256 },
     containerName: "foundry-abc123-agent",
     proxyName: "foundry-abc123-proxy",
+    brokerName: "foundry-abc123-broker",
     networkName: "foundry-abc123",
     ...overrides,
   };

@@ -2,6 +2,7 @@ import { stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { FoundryConfig, HostCaptureOptions, RuntimeOptions } from "../config/config";
+import { resolveBrokerRuntimeOptions } from "../config/broker";
 import { defineAgent } from "../descriptors/agent";
 import {
   defineModelPolicy,
@@ -70,6 +71,7 @@ const RUNTIME_MODE_KEYS: Record<RuntimeOptions["mode"], ReadonlySet<string>> = {
     "modelMetadata",
     "skills",
     "extraPlugins",
+    "broker",
   ]),
 };
 
@@ -236,6 +238,9 @@ function validateRuntime(value: unknown): RuntimeOptions {
       if (value.proxy.credentials !== undefined && !credentialRecord(value.proxy.credentials)) {
         invalid('"runtime.proxy.credentials" must be a record of strings or getToken sources');
       }
+    }
+    if (value.broker !== undefined) {
+      resolveBrokerRuntimeOptions(value.broker);
     }
   }
   return value as RuntimeOptions;

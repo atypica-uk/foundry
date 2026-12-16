@@ -1310,6 +1310,46 @@ describe("resolveIsolatedConfig", () => {
     expect(resolved.credentials.local).toBeUndefined();
   });
 
+  it("resolves broker sidecar options and the broker container name", () => {
+    vi.stubEnv("OPENAI_API_KEY", "sk-openai");
+    const single = singleProviderPolicy("openai");
+    const defaults = resolveIsolatedConfig(options(), single, agents);
+    expect(defaults.broker).toEqual({
+      mode: "sidecar",
+      memoryMb: 512,
+      cpus: 1,
+      pidsLimit: 256,
+    });
+    expect(defaults.brokerName).toBe(`foundry-${defaults.instanceID}-broker`);
+
+    const custom = resolveIsolatedConfig(
+      options({
+        broker: { mode: "host", memoryMb: 256, cpus: 0.5, pidsLimit: 128 },
+      }),
+      single,
+      agents,
+    );
+    expect(custom.broker).toEqual({
+      mode: "host",
+      memoryMb: 256,
+      cpus: 0.5,
+      pidsLimit: 128,
+    });
+    expect(custom.brokerName).toBe(`foundry-${custom.instanceID}-broker`);
+
+    for (const broker of [
+      { mode: "other" as never },
+      { memoryMb: 127 },
+      { cpus: 0.2 },
+      { pidsLimit: 95 },
+    ]) {
+      expectCode(
+        () => resolveIsolatedConfig(options({ broker }), single, agents),
+        "INVALID_DESCRIPTOR",
+      );
+    }
+  });
+
   it("generates a broker token only when brokered tools are configured", () => {
     vi.stubEnv("OPENAI_API_KEY", "sk-openai");
     const single = singleProviderPolicy("openai");

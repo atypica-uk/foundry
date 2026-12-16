@@ -22,7 +22,11 @@ The model-visible description.
 
 > `optional` **egress?**: `object`
 
-A declarative egress policy for auditing and first-party helpers.
+Sidecar HTTP(S) egress policy: exact origins (`https://host[:port]`,
+`http://host[:port]`) or bare hostnames (default HTTPS). Methods default to
+`GET` and `HEAD`. In sidecar mode an omitted policy allows no network.
+Legacy host-mode handlers keep their own policy and are not constrained by
+this declaration.
 
 #### hosts
 
@@ -39,6 +43,15 @@ A declarative egress policy for auditing and first-party helpers.
 > **input**: [`JSONSchema`](../type-aliases/JSONSchema.md)
 
 The JSON Schema for the tool input.
+
+***
+
+### maxEgressBytes?
+
+> `optional` **maxEgressBytes?**: `number`
+
+Per-call sidecar request plus response body byte cap; default 1 MiB,
+allowed 1..16 MiB. Legacy host-mode tools do not enforce it.
 
 ***
 
@@ -74,6 +87,15 @@ An optional OpenCode tool namespace.
 
 ***
 
+### sidecar?
+
+> `optional` **sidecar?**: [`SidecarBrokeredTool`](SidecarBrokeredTool.md)
+
+Sidecar handler descriptor; required with the default
+`runtime.broker.mode: "sidecar"`.
+
+***
+
 ### timeoutMs?
 
 > `optional` **timeoutMs?**: `number`
@@ -91,11 +113,12 @@ true; set false for a tool that requires an agent/session context.
 
 ## Methods
 
-### execute()
+### execute()?
 
-> **execute**(`input`, `context`): `Promise`\<[`ToolResult`](ToolResult.md)\>
+> `optional` **execute**(`input`, `context`): `Promise`\<[`ToolResult`](ToolResult.md)\>
 
-Runs host-side and holds its own credentials and egress policy.
+Legacy v1 host handler; honoured only with
+`runtime.broker.mode: "host"`.
 
 #### Parameters
 

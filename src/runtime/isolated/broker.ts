@@ -508,6 +508,12 @@ export async function startBrokerServer(
       },
     };
 
+    if (tool.execute === undefined) {
+      fail(`Brokered tool "${tool.name}" has no execute handler in host broker mode`);
+      release();
+      return;
+    }
+
     try {
       const result = await tool.execute(parsed.input, context);
       if (ended) return;

@@ -159,7 +159,7 @@ export interface ProviderRoute {
   models?: ModelMetadata[];
 }
 
-/** Context passed to a brokered tool handler running on the host. */
+/** Context passed to a brokered tool handler. */
 export interface BrokeredToolContext {
   /** Aborts on caller abort, budget stop, deadline, or channel loss. */
   signal: AbortSignal;
@@ -175,6 +175,37 @@ export interface BrokeredToolContext {
   progress(status: string): void;
 }
 
+/** A self-contained ESM bundle and metadata for one sidecar brokered tool. */
+export interface SidecarBrokeredTool {
+  /**
+   * Absolute host path to a self-contained ESM bundle for this tool. The
+   * runtime copies only this file; no node_modules or host modules are mounted.
+   */
+  module: string;
+  /** Named export (or `"default"`) implementing `BrokeredToolSidecarHandler`. */
+  export: string;
+  /** JSON-serializable non-secret options, at most 64 KiB. */
+  options?: Json;
+  /** Named credentials resolved host-side and delivered only to this tool. */
+  credentials?: Record<string, string | CredentialSource>;
+}
+
+/** Context passed to a brokered tool handler running in a broker sidecar. */
+export interface BrokeredToolSidecarContext extends BrokeredToolContext {
+  /** The tool's serializable, non-secret options. */
+  options: Json | undefined;
+  /** Credentials declared for this tool and this call only. */
+  credentials: Readonly<Record<string, string>>;
+  /** HTTP(S) fetch constrained by the tool's egress policy and call bounds. */
+  fetch: typeof fetch;
+}
+
+/** A brokered tool handler bundled for the broker sidecar. */
+export type BrokeredToolSidecarHandler = (
+  input: unknown,
+  context: BrokeredToolSidecarContext,
+) => Promise<ToolResult>;
+
 /** One tool whose handler runs outside the agent container. */
 export interface BrokeredTool {
   /** The model-visible tool name; it must not shadow a built-in or custom tool. */
@@ -183,8 +214,16 @@ export interface BrokeredTool {
   description: string;
   /** The JSON Schema for the tool input. */
   input: JSONSchema;
-  /** Runs host-side and holds its own credentials and egress policy. */
-  execute(input: unknown, context: BrokeredToolContext): Promise<ToolResult>;
+  /**
+   * Legacy v1 host handler; honoured only with
+   * `runtime.broker.mode: "host"`.
+   */
+  execute?(input: unknown, context: BrokeredToolContext): Promise<ToolResult>;
+  /**
+   * Sidecar handler descriptor; required with the default
+   * `runtime.broker.mode: "sidecar"`.
+   */
+  sidecar?: SidecarBrokeredTool;
   /** An optional OpenCode tool namespace. */
   namespace?: string;
   /**
@@ -192,7 +231,13 @@ export interface BrokeredTool {
    * true; set false for a tool that requires an agent/session context.
    */
   workflow?: boolean;
-  /** A declarative egress policy for auditing and first-party helpers. */
+  /**
+   * Sidecar HTTP(S) egress policy: exact origins (`https://host[:port]`,
+   * `http://host[:port]`) or bare hostnames (default HTTPS). Methods default to
+   * `GET` and `HEAD`. In sidecar mode an omitted policy allows no network.
+   * Legacy host-mode handlers keep their own policy and are not constrained by
+   * this declaration.
+   */
   egress?: { hosts: string[]; methods?: string[] };
   /** The call deadline; default 30_000, hard maximum 300_000. */
   timeoutMs?: number;
@@ -200,6 +245,11 @@ export interface BrokeredTool {
   maxInputBytes?: number;
   /** The output size bound; default 256 KiB, hard maximum 4 MiB. */
   maxOutputBytes?: number;
+  /**
+   * Per-call sidecar request plus response body byte cap; default 1 MiB,
+   * allowed 1..16 MiB. Legacy host-mode tools do not enforce it.
+   */
+  maxEgressBytes?: number;
 }
 
 /** A named step in the isolated executor boot timeline. */

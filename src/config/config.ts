@@ -7,6 +7,16 @@ import type {
   ModelMetadata,
 } from "../plugins/contract";
 import type { RetryConfig } from "../runtime/resilience";
+import type { BrokerRuntimeOptions } from "./broker";
+
+export type { BrokerMode, BrokerRuntimeOptions } from "./broker";
+export {
+  DEFAULT_BROKER_CPUS,
+  DEFAULT_BROKER_MEMORY_MB,
+  DEFAULT_BROKER_MODE,
+  DEFAULT_BROKER_PIDS_LIMIT,
+  resolveBrokerRuntimeOptions,
+} from "./broker";
 
 /** The isolated workspace path, optionally mounted read-only for review/audit runs. */
 export interface IsolatedWorkspaceOptions {
@@ -59,6 +69,11 @@ export interface IsolatedRuntimeOptions {
    * allow. Opt-in and never pulled.
    */
   extraPlugins?: Array<{ path: string; tools?: string[] }>;
+  /**
+   * Brokered-tool execution mode and sidecar resource limits. `mode` defaults
+   * to `"sidecar"`; `"host"` is the explicit legacy v1 compatibility mode.
+   */
+  broker?: BrokerRuntimeOptions;
 }
 
 /** Options for the one-shot capture sandbox used by embedded and client modes. */
