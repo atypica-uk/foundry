@@ -1,7 +1,11 @@
+import path from "node:path";
 import { z } from "zod";
 import { FoundryError, fromZodError } from "../runtime/errors";
 import { BUILTIN_TOOL_NAMES } from "./builtins";
+import { validateJsonValue } from "./egress";
 import {
+  BROKER_MAX_MAX_EGRESS_BYTES,
+  BROKER_MIN_MAX_EGRESS_BYTES,
   MAX_BROKER_INPUT_BYTES,
   MAX_BROKER_OUTPUT_BYTES,
   MAX_BROKER_TIMEOUT_MS,
@@ -193,31 +197,154 @@ const providerRouteSchema = z
     }
   });
 
-const brokeredToolSchema = z.strictObject({
-  name: z.string().regex(TOOL_NAME_PATTERN, "name must match ^[a-zA-Z0-9_-]+$"),
-  description: z.string().min(1, "description is required"),
-  input: z.record(z.string(), z.unknown()),
-  execute: z.custom<(...args: never[]) => unknown>(
-    (value) => typeof value === "function",
-    { message: "execute must be a function" },
-  ),
-  namespace: z
-    .string()
-    .regex(TOOL_NAME_PATTERN, "namespace must match ^[a-zA-Z0-9_-]+$")
-    .optional(),
-  workflow: z.boolean().optional(),
-  egress: z
-    .strictObject({
-      hosts: z
-        .array(z.string().min(1, "hosts entries must be non-empty"))
-        .min(1, "hosts must be non-empty"),
-      methods: z.array(z.string().min(1, "methods entries must be non-empty")).optional(),
-    })
-    .optional(),
-  timeoutMs: z.number().int().min(1).max(MAX_BROKER_TIMEOUT_MS).optional(),
-  maxInputBytes: z.number().int().min(1).max(MAX_BROKER_INPUT_BYTES).optional(),
-  maxOutputBytes: z.number().int().min(1).max(MAX_BROKER_OUTPUT_BYTES).optional(),
+const MAX_SIDECAR_CREDENTIALS = 16;
+const MAX_SIDECAR_CREDENTIAL_BYTES = 4 * 1024;
+const MAX_SIDECAR_CREDENTIAL_TOTAL_BYTES = 64 * 1024;
+const SIDECAR_EXPORT_PATTERN = /^(?:default|[A-Za-z_$][A-Za-z0-9_$]*)$/;
+const SIDECAR_CREDENTIAL_KEY_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+const sidecarBrokeredToolSchema = z
+  .strictObject({
+    module: z
+      .string()
+      .min(1, "module is required")
+      .refine(
+        (value) =>
+          value.length <= 4_096 &&
+          path.isAbsolute(value) &&
+          !/[\u0000-\u001f\u007f]/.test(value),
+        "module must be an absolute path without control characters",
+      ),
+    export: z
+      .string()
+      .regex(SIDECAR_EXPORT_PATTERN, "export must be a JavaScript identifier or \"default\""),
+    options: z.unknown().optional(),
+    credentials: z.record(z.string(), z.unknown()).optional(),
+  })
+  .superRefine((sidecar, ctx) => {
+    if (sidecar.options !== undefined) {
+      const issue = validateJsonValue(sidecar.options);
+      if (issue !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["options"],
+          message: `options ${issue}`,
+        });
+      }
+    }
+    if (sidecar.credentials !== undefined) {
+      const entries = Object.entries(sidecar.credentials);
+      if (entries.length > MAX_SIDECAR_CREDENTIALS) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["credentials"],
+          message: `credentials must have at most ${MAX_SIDECAR_CREDENTIALS} keys`,
+        });
+      }
+      let staticBytes = 0;
+      for (const [key, value] of entries) {
+        if (!SIDECAR_CREDENTIAL_KEY_PATTERN.test(key)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["credentials", key],
+            message: `credential key "${key}" must match ^[A-Z][A-Z0-9_]*$`,
+          });
+          continue;
+        }
+        if (typeof value === "string") {
+          if (value.trim() === "") {
+            ctx.addIssue({
+              code: "custom",
+              path: ["credentials", key],
+              message: `credential "${key}" must be a non-empty string`,
+            });
+            continue;
+          }
+          const bytes = Buffer.byteLength(value, "utf8");
+          if (bytes > MAX_SIDECAR_CREDENTIAL_BYTES) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["credentials", key],
+              message: `credential "${key}" must be at most ${MAX_SIDECAR_CREDENTIAL_BYTES} bytes`,
+            });
+          }
+          staticBytes += bytes;
+          continue;
+        }
+        if (
+          isPlainRecord(value) &&
+          Object.keys(value).length === 1 &&
+          Object.hasOwn(value, "getToken") &&
+          typeof value.getToken === "function"
+        ) {
+          continue;
+        }
+        ctx.addIssue({
+          code: "custom",
+          path: ["credentials", key],
+          message: `credential "${key}" must be a non-empty string or a getToken source`,
+        });
+      }
+      if (staticBytes > MAX_SIDECAR_CREDENTIAL_TOTAL_BYTES) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["credentials"],
+          message: `credentials must total at most ${MAX_SIDECAR_CREDENTIAL_TOTAL_BYTES} bytes`,
+        });
+      }
+    }
+  });
+
+const egressSchema = z.strictObject({
+  hosts: z
+    .array(z.string().min(1, "hosts entries must be non-empty"))
+    .min(1, "hosts must be non-empty"),
+  methods: z.array(z.string().min(1, "methods entries must be non-empty")).optional(),
 });
+
+const brokeredToolSchema = z
+  .strictObject({
+    name: z.string().regex(TOOL_NAME_PATTERN, "name must match ^[a-zA-Z0-9_-]+$"),
+    description: z.string().min(1, "description is required"),
+    input: z.record(z.string(), z.unknown()),
+    execute: z
+      .custom<(...args: never[]) => unknown>(
+        (value) => typeof value === "function",
+        { message: "execute must be a function" },
+      )
+      .optional(),
+    sidecar: sidecarBrokeredToolSchema.optional(),
+    namespace: z
+      .string()
+      .regex(TOOL_NAME_PATTERN, "namespace must match ^[a-zA-Z0-9_-]+$")
+      .optional(),
+    workflow: z.boolean().optional(),
+    egress: egressSchema.optional(),
+    timeoutMs: z.number().int().min(1).max(MAX_BROKER_TIMEOUT_MS).optional(),
+    maxInputBytes: z.number().int().min(1).max(MAX_BROKER_INPUT_BYTES).optional(),
+    maxOutputBytes: z.number().int().min(1).max(MAX_BROKER_OUTPUT_BYTES).optional(),
+    maxEgressBytes: z
+      .number()
+      .int()
+      .min(BROKER_MIN_MAX_EGRESS_BYTES)
+      .max(BROKER_MAX_MAX_EGRESS_BYTES)
+      .optional(),
+  })
+  .superRefine((tool, ctx) => {
+    if (tool.execute === undefined && tool.sidecar === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["execute"],
+        message: "at least one of execute or sidecar is required",
+      });
+    }
+  });
 
 const eventSinkSchema = z.strictObject({
   id: z.string().regex(ID_PATTERN, ID_MESSAGE),
@@ -267,7 +394,8 @@ function zodFailure(error: z.ZodError): never {
  * a malformed id, unknown keys, a plugin with no section, an empty section,
  * duplicate sink/provider-route/brokered-tool ids, a brokered name that shadows
  * a built-in, a malformed sink, an OAuth-shaped static credential, or a
- * malformed provider-route, model-metadata or brokered-tool entry.
+ * malformed provider-route, model-metadata, egress, sidecar or brokered-tool
+ * entry.
  * Cross-plugin duplicates, custom-tool shadowing and runtime mode support are
  * resolved by `resolvePlugins`.
  */

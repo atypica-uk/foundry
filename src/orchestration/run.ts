@@ -1100,6 +1100,23 @@ async function* executeTool(
   if (input.signal?.aborted) controller.abort();
   else input.signal?.addEventListener("abort", onAbort, { once: true });
 
+  if (tool.execute === undefined) {
+    clearTimeout(timer);
+    input.signal?.removeEventListener("abort", onAbort);
+    const failure = new WorkflowError({
+      code: "RUN_FAILED",
+      message: `Workflow "${workflow.id}" tool "${node.id}" has no execute handler in host broker mode`,
+      stepID: node.id,
+    });
+    yield {
+      type: "tool.failed",
+      workflowID: workflow.id,
+      toolID: node.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure };
+  }
   let result: ToolResult;
   try {
     result = await tool.execute(toolInput, {

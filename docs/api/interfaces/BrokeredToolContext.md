@@ -6,7 +6,11 @@
 
 # Interface: BrokeredToolContext
 
-Context passed to a brokered tool handler running on the host.
+Context passed to a brokered tool handler.
+
+## Extended by
+
+- [`BrokeredToolSidecarContext`](BrokeredToolSidecarContext.md)
 
 ## Properties
 

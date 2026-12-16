@@ -6,6 +6,10 @@ import type {
   IsolatedRuntimeOptions,
   IsolatedWorkspaceOptions,
 } from "../../config/config";
+import {
+  resolveBrokerRuntimeOptions,
+  type ResolvedBrokerRuntimeOptions,
+} from "../../config/broker";
 import type { AgentDescriptor } from "../../descriptors/agent";
 import {
   resolveModels,
@@ -178,6 +182,8 @@ export interface ResolvedIsolatedConfig {
   controlToken: string;
   /** The broker token; present only when brokered tools are configured. */
   brokerToken?: string;
+  /** The resolved broker execution mode and sidecar resource limits. */
+  broker: ResolvedBrokerRuntimeOptions;
   /** Host skill directories mounted read-only into the agent container. */
   skills?: ResolvedIsolatedSkill[];
   /** Trusted extra OpenCode plugins already present in the image. */
@@ -186,6 +192,7 @@ export interface ResolvedIsolatedConfig {
   credentials: Record<string, string | CredentialSource>;
   containerName: string;
   proxyName: string;
+  brokerName: string;
   networkName: string;
 }
 
@@ -793,6 +800,8 @@ export function resolveIsolatedConfig(
     }
   }
 
+  const broker = resolveBrokerRuntimeOptions(options.broker);
+
   const workspaceOption = resolveWorkspaceOption(options.workspace);
   const workspace = resolveWorkspace(workspaceOption.path);
   const workspaceReadOnly = workspaceOption.readOnly;
@@ -990,8 +999,10 @@ export function resolveIsolatedConfig(
     ...(extraPlugins === undefined ? {} : { extraPlugins }),
     routes,
     credentials,
+    broker,
     containerName: `foundry-${instanceID}-agent`,
     proxyName: `foundry-${instanceID}-proxy`,
+    brokerName: `foundry-${instanceID}-broker`,
     networkName: `foundry-${instanceID}`,
   };
 }

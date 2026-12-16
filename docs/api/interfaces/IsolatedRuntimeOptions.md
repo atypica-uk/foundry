@@ -10,6 +10,15 @@ Options for the credential-free container runtime; the agent has no network and 
 
 ## Properties
 
+### broker?
+
+> `optional` **broker?**: [`BrokerRuntimeOptions`](BrokerRuntimeOptions.md)
+
+Brokered-tool execution mode and sidecar resource limits. `mode` defaults
+to `"sidecar"`; `"host"` is the explicit legacy v1 compatibility mode.
+
+***
+
 ### containerCommand?
 
 > `optional` **containerCommand?**: `string`
