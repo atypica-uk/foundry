@@ -219,6 +219,18 @@ function callFrame(overrides: Record<string, unknown> = {}): Record<string, unkn
   };
 }
 
+async function waitForJsonFile<T>(file: string, timeoutMs = 3_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      return JSON.parse(readFileSync(file, "utf8")) as T;
+    } catch {
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for JSON in ${file}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+}
+
 async function waitForFile(file: string, timeoutMs = 3_000): Promise<string> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -443,10 +455,10 @@ describe("broker sidecar supervisor", () => {
         deadlineMs: 5_000,
       }),
     );
-    const firstPids = JSON.parse(await waitForFile(firstPidFile)) as {
+    const firstPids = await waitForJsonFile<{
       worker: number;
       child: number;
-    };
+    }>(firstPidFile);
     host.send({ type: "cancel", id: "call_cancel" });
     const cancelled = await host.frames.next();
     expect(cancelled).toEqual({ type: "cancelled", id: "call_cancel" });
@@ -462,10 +474,10 @@ describe("broker sidecar supervisor", () => {
         deadlineMs: 1_000,
       }),
     );
-    const secondPids = JSON.parse(await waitForFile(secondPidFile)) as {
+    const secondPids = await waitForJsonFile<{
       worker: number;
       child: number;
-    };
+    }>(secondPidFile);
     const timedOut = await host.frames.next(3_000);
     expect(timedOut).toMatchObject({
       type: "error",
@@ -618,10 +630,10 @@ describe("broker sidecar supervisor", () => {
           deadlineMs: 5_000,
         }),
       );
-      const pids = JSON.parse(await waitForFile(detachedFile)) as {
+      const pids = await waitForJsonFile<{
         worker: number;
         child: number;
-      };
+      }>(detachedFile);
       host.send({ type: "cancel", id: "call_detached" });
       expect(await host.frames.next()).toEqual({ type: "cancelled", id: "call_detached" });
       await waitForDead(pids.worker);
