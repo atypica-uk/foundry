@@ -2,6 +2,17 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.17](https://github.com/atypica-uk/foundry/compare/v0.2.16...v0.2.17) (2026-12-16)
+
+
+### Features
+
+* add broker sidecar contract and config validation ([#224](https://github.com/atypica-uk/foundry/issues/224)) ([f068ebc](https://github.com/atypica-uk/foundry/commit/f068ebc163aead1f645ecf30d840482a11039549))
+* add host broker runtime and container sidecar lifecycle ([#227](https://github.com/atypica-uk/foundry/issues/227)) ([b26ebf5](https://github.com/atypica-uk/foundry/commit/b26ebf54926cabb07fa9aeee5715e7889aab0faf))
+* add isolated image broker sidecar supervisor and workers ([#226](https://github.com/atypica-uk/foundry/issues/226)) ([3fb7c0c](https://github.com/atypica-uk/foundry/commit/3fb7c0c2f7b62d4f5593ae18057b5e154fd21a1b))
+* add sidecar egress relay and in-memory credential store ([#225](https://github.com/atypica-uk/foundry/issues/225)) ([e819783](https://github.com/atypica-uk/foundry/commit/e819783b27d0199a0e130ccb44b65625238ad284))
+* add workflow sidecar invocation, usage accounting and F19 docs ([#228](https://github.com/atypica-uk/foundry/issues/228)) ([07bbac7](https://github.com/atypica-uk/foundry/commit/07bbac71d4beca0dd2929af4152151ef2fbaf750))
+
 ## [0.2.16](https://github.com/atypica-uk/foundry/compare/v0.2.15...v0.2.16) (2026-12-15)
 
 
