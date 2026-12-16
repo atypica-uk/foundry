@@ -473,3 +473,128 @@ describe("brokered tool validation", () => {
     }
   });
 });
+
+describe("sidecar brokered tool validation", () => {
+  function sidecar(overrides: Record<string, unknown> = {}) {
+    return {
+      module: "/opt/plugins/http-get/bundle.mjs",
+      export: "run",
+      ...overrides,
+    };
+  }
+
+  it("accepts sidecar-only, dual and bounded egress descriptors", () => {
+    expect(() =>
+      definePlugin(
+        pluginWithTools([
+          tool({ execute: undefined, sidecar: sidecar() }),
+          tool({ name: "dual", sidecar: sidecar() }),
+          tool({
+            name: "full",
+            execute: undefined,
+            sidecar: sidecar({
+              export: "default",
+              options: { endpoint: "https://docs.example.com", retries: 2, flags: [true, null] },
+              credentials: {
+                API_KEY: "secret",
+                REFRESHING: { getToken: async () => ({ token: "t" }) },
+              },
+            }),
+            egress: { hosts: ["docs.example.com", "http://[::1]:8080"], methods: ["GET", "POST"] },
+            maxEgressBytes: 16_777_216,
+          }),
+        ]),
+      ),
+    ).not.toThrow();
+  });
+
+  it("requires execute or sidecar and validates sidecar fields", () => {
+    expectInvalid(() => definePlugin(pluginWithTools([tool({ execute: undefined })])), /execute|sidecar/);
+    for (const module of ["", "relative/bundle.mjs", "/tmp/\u0000bad"]) {
+      expectInvalid(
+        () => definePlugin(pluginWithTools([tool({ execute: undefined, sidecar: sidecar({ module }) })])),
+        /module/,
+      );
+    }
+    for (const value of ["", "bad export", "1name", "a.b"]) {
+      expectInvalid(
+        () => definePlugin(pluginWithTools([tool({ execute: undefined, sidecar: sidecar({ export: value }) })])),
+        /export/,
+      );
+    }
+  });
+
+  it("bounds sidecar JSON options by size, depth and JSON safety", () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    for (const options of [
+      "x".repeat(64 * 1024 + 1),
+      { fn: () => undefined },
+      { missing: undefined },
+      { bad: Number.POSITIVE_INFINITY },
+      { date: new Date() },
+      cyclic,
+      Array.from({ length: 33 }).reduce<Record<string, unknown>>((nested) => ({ nested }), {}),
+    ]) {
+      expectInvalid(
+        () => definePlugin(pluginWithTools([tool({ execute: undefined, sidecar: sidecar({ options }) })])),
+        /options/,
+      );
+    }
+  });
+
+  it("bounds sidecar credentials by key, value, total and source shape", () => {
+    for (const credentials of [
+      { bad: "value" },
+      { API_KEY: "" },
+      { API_KEY: "   " },
+      { API_KEY: "x".repeat(4097) },
+      { API_KEY: { getToken: "nope" } },
+      { API_KEY: { getToken: async () => ({ token: "t" }), extra: true } },
+      Object.fromEntries(Array.from({ length: 17 }, (_, index) => [`KEY_${index}`, "v"])),
+    ]) {
+      expectInvalid(
+        () => definePlugin(pluginWithTools([tool({ execute: undefined, sidecar: sidecar({ credentials }) })])),
+        /credential/,
+      );
+    }
+  });
+
+  it("validates exact egress origins and methods", () => {
+    for (const host of [
+      "",
+      "https://user:pass@example.com",
+      "https://example.com/path",
+      "https://example.com?q=1",
+      "https://example.com#frag",
+      "https://*.example.com",
+      "ftp://example.com",
+      "https://example.com:",
+      "https://example.com/",
+      " https://example.com",
+    ]) {
+      expectInvalid(
+        () => definePlugin(pluginWithTools([tool({ egress: { hosts: [host] } })])),
+        /host|origin|egress/,
+      );
+    }
+    for (const methods of [[], ["get"], ["TRACE"], ["CONNECT"], ["PRI"], ["GET", "GET"], ["BAD METHOD"]]) {
+      expectInvalid(
+        () => definePlugin(pluginWithTools([tool({ egress: { hosts: ["example.com"], methods } })])),
+        /method/,
+      );
+    }
+  });
+
+  it("rejects out-of-range maxEgressBytes", () => {
+    for (const maxEgressBytes of [0, 1_048_575, 16_777_217, 1.5]) {
+      expectInvalid(
+        () => definePlugin(pluginWithTools([tool({ maxEgressBytes })])),
+        /maxEgressBytes/,
+      );
+    }
+    expect(() =>
+      definePlugin(pluginWithTools([tool({ maxEgressBytes: 1_048_576 })])),
+    ).not.toThrow();
+  });
+});

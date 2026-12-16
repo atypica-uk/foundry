@@ -1310,6 +1310,138 @@ describe("resolveIsolatedConfig", () => {
     expect(resolved.credentials.local).toBeUndefined();
   });
 
+  it("selects execute or sidecar handlers per broker mode and validates sidecar modules", () => {
+    vi.stubEnv("OPENAI_API_KEY", "sk-openai");
+    const single = singleProviderPolicy("openai");
+    const modulePath = path.join(root, "handler.mjs");
+    writeFileSync(modulePath, "export async function run() { return { content: 'ok' }; }\n");
+    const sidecarTool = {
+      name: "lookup",
+      description: "Look something up.",
+      input: { type: "object" },
+      sidecar: { module: modulePath, export: "run", options: { source: "docs" } },
+      egress: { hosts: ["docs.example.com"], methods: ["GET"] },
+      maxEgressBytes: 2_097_152,
+    };
+    const executeTool = {
+      name: "lookup",
+      description: "Look something up.",
+      input: { type: "object" },
+      execute: async () => ({ content: "ok" }),
+    };
+
+    const sidecarResolved = resolveIsolatedConfig(
+      options(),
+      single,
+      agents,
+      [],
+      [],
+      [sidecarTool],
+    );
+    expect(sidecarResolved.broker).toEqual({
+      mode: "sidecar",
+      memoryMb: 512,
+      cpus: 1,
+      pidsLimit: 256,
+    });
+
+    const hostResolved = resolveIsolatedConfig(
+      options({ broker: { mode: "host" } }),
+      single,
+      agents,
+      [],
+      [],
+      [executeTool],
+    );
+    expect(hostResolved.broker.mode).toBe("host");
+
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          options(),
+          single,
+          agents,
+          [],
+          [],
+          [executeTool],
+        ),
+      "INVALID_DESCRIPTOR",
+    );
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          options({ broker: { mode: "host" } }),
+          single,
+          agents,
+          [],
+          [],
+          [sidecarTool],
+        ),
+      "INVALID_DESCRIPTOR",
+    );
+
+    for (const badModule of [
+      path.join(root, "missing.mjs"),
+      root,
+      (() => {
+        const oversized = path.join(root, "oversized.mjs");
+        writeFileSync(oversized, "x".repeat(4 * 1024 * 1024 + 1));
+        return oversized;
+      })(),
+    ]) {
+      expectCode(
+        () =>
+          resolveIsolatedConfig(
+            options(),
+            single,
+            agents,
+            [],
+            [],
+            [{ ...sidecarTool, sidecar: { ...sidecarTool.sidecar, module: badModule } }],
+          ),
+        "INVALID_DESCRIPTOR",
+      );
+    }
+  });
+
+  it("validates broker limits and egress methods in isolated config", () => {
+    vi.stubEnv("OPENAI_API_KEY", "sk-openai");
+    const single = singleProviderPolicy("openai");
+    for (const broker of [
+      { mode: "other" as never },
+      { memoryMb: 127 },
+      { cpus: 4.1 },
+      { pidsLimit: 95 },
+    ]) {
+      expectCode(
+        () => resolveIsolatedConfig(options({ broker }), single, agents),
+        "INVALID_DESCRIPTOR",
+      );
+    }
+    const modulePath = path.join(root, "handler.mjs");
+    writeFileSync(modulePath, "export const run = async () => ({ content: 'ok' });\n");
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          options(),
+          single,
+          agents,
+          [],
+          [],
+          [
+            {
+              name: "lookup",
+              description: "d",
+              input: { type: "object" },
+              sidecar: { module: modulePath, export: "run" },
+              egress: { hosts: ["https://example.com"], methods: ["TRACE"] },
+            },
+          ],
+        ),
+      "INVALID_DESCRIPTOR",
+    );
+  });
+
   it("generates a broker token only when brokered tools are configured", () => {
     vi.stubEnv("OPENAI_API_KEY", "sk-openai");
     const single = singleProviderPolicy("openai");
@@ -1322,9 +1454,20 @@ describe("resolveIsolatedConfig", () => {
       input: { type: "object" },
       execute: async () => ({ content: "ok" }),
     };
-    const withTools = resolveIsolatedConfig(options(), single, agents, [], [], [tool]);
+    const withTools = resolveIsolatedConfig(
+      options({ broker: { mode: "host" } }),
+      single,
+      agents,
+      [],
+      [],
+      [tool],
+    );
     expect(withTools.brokerToken).toBeTypeOf("string");
     expect(withTools.brokerToken).not.toBe("");
     expect(withTools.brokerToken).not.toBe(withTools.controlToken);
+    expect(withTools.sidecarToken).toBeTypeOf("string");
+    expect(withTools.sidecarToken).not.toBe(withTools.brokerToken);
+    expect(withTools.broker.mode).toBe("host");
+    expect(withTools.brokerName).toBe(`foundry-${withTools.instanceID}-broker`);
   });
 });

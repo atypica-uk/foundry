@@ -84,6 +84,13 @@ interface ContainerInspect {
     Mounts?: ContainerMount[];
     Tmpfs?: Record<string, string>;
     PortBindings?: Record<string, unknown>;
+    ReadonlyRootfs?: boolean;
+    Memory?: number;
+    MemorySwap?: number;
+    NanoCpus?: number;
+    PidsLimit?: number | null;
+    CapDrop?: string[];
+    SecurityOpt?: string[];
   };
   Path: string;
   Args: string[] | null;
@@ -1117,6 +1124,7 @@ describeIntegration("isolated container integration", () => {
               credentials: { [providerName]: providerKey },
               providerBaseURLs: { [providerName]: `http://${stubName}:8080/v1` },
             },
+            broker: { mode: "host" },
           },
         },
         {
@@ -2227,4 +2235,138 @@ describeIntegration("isolated container integration", () => {
       rmSync(workspace, { recursive: true, force: true });
     }
   }, 900_000);
+  it("runs workflow-only sidecar tools with a networkless resource-bounded broker and cleans up", async () => {
+    ensureImage();
+    const workspace = mkdtempSync(join(tmpdir(), "foundry-sidecar-integration-"));
+    const modulePath = join(workspace, "sidecar-handler.mjs");
+    const upstreamBody = "SIDECAR_WORKFLOW_OK";
+    let server: ReturnType<typeof createHttpServer> | undefined;
+    let foundry: Awaited<ReturnType<typeof createFoundry>> | undefined;
+    const hits: string[] = [];
+    try {
+      server = createHttpServer((request, response) => {
+        hits.push(request.url ?? "");
+        response.end(upstreamBody);
+      });
+      const port = await new Promise<number>((resolve, reject) => {
+        server!.once("error", reject);
+        server!.listen(0, "127.0.0.1", () => {
+          const address = server!.address();
+          if (typeof address !== "object" || address === null) {
+            reject(new Error("test server did not bind"));
+            return;
+          }
+          resolve(address.port);
+        });
+      });
+      writeFileSync(
+        modulePath,
+        `export async function run(input, context) {
+          const response = await context.fetch(input.url);
+          return { content: await response.text() };
+        }\n`,
+      );
+      const policy = defineModelPolicy({
+        tiers: {
+          fast: primaryModel,
+          balanced: primaryModel,
+          powerful: secondaryModel,
+        },
+        defaultTier: "balanced",
+      });
+      foundry = await createFoundry({
+        modelPolicy: policy,
+        agents: [],
+        validateModels: false,
+        runtime: {
+          mode: "isolated",
+          workspace,
+          image,
+          proxy: { credentials: { [providerName]: providerKey } },
+          broker: { mode: "sidecar" },
+        },
+        plugins: [
+          {
+            id: "atypica.sidecar-integration",
+            apiVersion: 1,
+            brokeredTools: [
+              {
+                name: "docs_lookup",
+                description: "Look up a documentation topic over the broker sidecar.",
+                input: {
+                  type: "object",
+                  properties: { topic: { type: "string" } },
+                  required: ["topic"],
+                },
+                egress: { hosts: [`http://127.0.0.1:${port}`], methods: ["GET"] },
+                maxEgressBytes: 256 * 1024,
+                sidecar: {
+                  module: modulePath,
+                  export: "run",
+                  options: { source: "integration" },
+                  credentials: { API_KEY: "integration-sidecar-secret" },
+                },
+              },
+            ],
+          },
+        ],
+      });
+      const workflow = defineWorkflow({
+        id: "sidecar-workflow",
+        steps: [
+          {
+            type: "tool",
+            id: "lookup",
+            tool: "docs_lookup",
+            input: { url: `http://127.0.0.1:${port}/sidecar?topic=foundry` },
+            produces: { name: "document" },
+          },
+        ],
+      });
+
+      const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+      expect(result.artifacts.document).toBe(upstreamBody);
+      expect(result.usage?.brokerEgressBytes).toBe(Buffer.byteLength(upstreamBody));
+      expect(hits).toEqual(["/sidecar?topic=foundry"]);
+      expect(foundry.instanceID).toBeTypeOf("string");
+      const sidecarName = `foundry-${foundry.instanceID}-broker`;
+      const info = inspectContainer(sidecarName);
+      expect(info.HostConfig.NetworkMode).toBe("none");
+      expect(info.HostConfig.ReadonlyRootfs).toBe(true);
+      expect(info.HostConfig.Memory).toBe(512 * 1024 * 1024);
+      expect(info.HostConfig.MemorySwap).toBe(512 * 1024 * 1024);
+      expect(info.HostConfig.NanoCpus).toBe(1_000_000_000);
+      expect(info.HostConfig.PidsLimit).toBe(256);
+      expect(info.HostConfig.CapDrop).toContain("ALL");
+      expect((info.HostConfig.SecurityOpt ?? []).join(" ")).toContain("no-new-privileges");
+      expect(info.Config.Env ?? []).toContain("FOUNDRY_ROLE=broker");
+      const sidecarEnv = (info.Config.Env ?? []).join("\n");
+      expect(sidecarEnv).not.toContain("integration-sidecar-secret");
+      expect(sidecarEnv).not.toContain("OPENAI_API_KEY");
+      const mounts = info.HostConfig.Mounts ?? [];
+      expect(mounts.every((mount) => mount.RW !== true)).toBe(true);
+      expect(mounts.map((mount) => mount.Target).sort()).toEqual([
+        "/opt/foundry/broker-sidecar-token",
+        "/opt/foundry/broker/manifest.json",
+        "/opt/foundry/broker/modules",
+        "/run/foundry-broker",
+      ].sort());
+      expect(JSON.stringify(info.Args ?? [])).not.toContain("integration-sidecar-secret");
+      expect(sidecarEnv).toContain("FOUNDRY_BROKER_TOKEN_FILE=/opt/foundry/broker-sidecar-token");
+      await foundry.close();
+      foundry = undefined;
+      expect(() => inspectContainer(sidecarName)).toThrow();
+      expect(existsSync(modulePath)).toBe(true);
+    } finally {
+      try {
+        await foundry?.close();
+      } catch {}
+      if (server !== undefined) {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server!.close(() => resolve()));
+      }
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  }, 900_000);
+
 });

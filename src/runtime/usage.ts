@@ -236,6 +236,10 @@ export function addRunUsage(total: RunUsage, delta: RunUsage): RunUsage {
   const tools = addToolCounts(total.tools, delta.tools);
   if (tools !== undefined) result.tools = tools;
 
+  const brokerEgressBytes =
+    (total.brokerEgressBytes ?? 0) + (delta.brokerEgressBytes ?? 0);
+  if (brokerEgressBytes > 0) result.brokerEgressBytes = brokerEgressBytes;
+
   return result;
 }
 
@@ -254,6 +258,9 @@ export function usageToJson(usage: RunUsage): Json {
   if (usage.turns !== undefined) result.turns = usage.turns;
   if (usage.durationMs !== undefined) result.durationMs = usage.durationMs;
   if (usage.attempts !== undefined) result.attempts = usage.attempts;
+  if (usage.brokerEgressBytes !== undefined && usage.brokerEgressBytes > 0) {
+    result.brokerEgressBytes = usage.brokerEgressBytes;
+  }
   if (usage.wrapUp) result.wrapUp = true;
   if (usage.repairs !== undefined && usage.repairs > 0) result.repairs = usage.repairs;
   if (usage.model !== undefined) {

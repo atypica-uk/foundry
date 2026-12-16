@@ -1,6 +1,6 @@
 # Foundry Threat Model
 
-**Status:** current as of 2026-12-07. Covers every implemented executor mode:
+**Status:** current as of 2026-12-16. Covers every implemented executor mode:
 `embedded` (default), `client` and `isolated`.
 
 ## 1. What Foundry is
@@ -26,7 +26,8 @@ on and how the caller configures agents and tools.
 | Agent markdown | Trusted only if you trust its source | Parsed into descriptors and prompts; it is instructions, not executable code. |
 | Custom tools and OpenCode plugins | Trusted only if you trust their source | Executed in-process in embedded/client mode; isolated mode rejects custom tools and does not load repository plugins. |
 | Plugin event sinks | Trusted only if you trust their source | Run host-side in every mode; receive sensitive events and can export them anywhere the host can reach. |
-| Brokered tool handlers | Trusted only if you trust their source | Run host-side with the caller's privileges and their own credentials/egress; the agent reaches them only through the authenticated broker socket. |
+| Brokered tool handlers | Trusted only if you trust their source | Default isolated sidecar mode runs handlers as bundles in a networkless, resource-bounded broker container with core-enforced `egress`; explicit `runtime.broker.mode: "host"` keeps the v1 host-process compatibility path. The agent reaches tools only through the authenticated broker socket. |
+| Broker sidecar container | Trusted with plugin bundles, non-secret options and its sidecar token | Networkless, read-only root with no writable host mounts, dropped capabilities, `no-new-privileges` and memory/CPU/PID limits; workers share the container, so credential separation is per worker context, not a hostile multi-tenant boundary. |
 | OpenCode host (embedded) | Runs with the caller's privileges | Same process, filesystem, environment and credentials. |
 | OpenCode server (client mode) | A remote service you trust | Owns agents, tools, permissions and configuration; Foundry adds no protection. |
 | Isolated agent container | **Untrusted** | No provider credentials and no network; the workspace is read-write; shell is arbitrary inside the container. |
@@ -116,10 +117,14 @@ session operations, and receives events.
   sets `GIT_OPTIONAL_LOCKS=0` and capture already runs Git without optional
   locks. Harness-run command gates share the same read-only mount.
 - Brokered tools are optional. When configured, the host listens on
-  `broker.sock` with a per-instance token, and a host-side broker resolves each
+  `broker.sock` with a per-instance token, and a host-side frontend resolves each
   call to an active run, re-checks the declared tool, and bounds input, output
-  and time. The agent container still has no network; the handler runs on the
-  host with its own credentials and egress policy (T18).
+  and time. In the default sidecar mode handlers run in a separate networkless,
+  read-only, resource-bounded broker container; a host-owned egress relay
+  enforces scheme-pinned exact origins/methods, SSRF/DNS pinning, byte caps and
+  authoritative failures. The agent container still has no network and never
+  reaches the sidecar or relay sockets. Explicit `runtime.broker.mode: "host"`
+  keeps the v1 trusted host-process handler path with documented residuals (T18).
 - Isolated permissions are **deny-by-declaration**. An omitted or empty
   `permissions` list derives allow rules from the effective `tools` allowlist
   (deduplicated; `write`→`edit`), and an omitted or empty `tools` list yields no
@@ -308,7 +313,9 @@ can exfiltrate secrets even when the model is local.
 exfiltration channels and leave them out of the allowlist unless the task needs
 them. Isolated mode gives the agent no network and denies network, browser and
 MCP tools; the shell has no route out. The shell deny-list against network
-clients is best-effort, but there is no interface to reach.
+clients is best-effort, but there is no interface to reach. Brokered tools are
+the intentional exception: sidecar mode enforces their declared origins,
+methods and byte bounds through the host relay (T18).
 
 ### T8. Artifact propagation across steps
 
@@ -522,54 +529,127 @@ capabilities and keep secrets out of the workspace.
 ### T18. Brokered tools (isolated)
 
 A brokered tool is an intentional egress channel: its input can carry workspace
-content to the plugin's upstream, and its output is untrusted text that can
-inject instructions into the model, exactly like `webfetch`. The handler runs in
-the host process with the caller's privileges, so installing one grants the
-plugin's own access, not the declared `egress` policy. In v1 `egress` is a
-declaration for auditing and first-party helpers; a handler that ignores it can
-reach anything the host can.
+content to a host it is allowed to contact, and its output is untrusted text
+that can inject instructions into the model, exactly like `webfetch`. In the
+default isolated sidecar mode the handler runs as a self-contained ESM bundle in
+a networkless broker container, and only the host frontend, egress relay and
+workflow invoker connect it to the agent and network. The agent container stays
+on `--network none`; the agent-facing `broker.sock` reports only its declared
+tools and requires the per-instance token mounted read-only.
 
-The agent container stays on `--network none`; the broker socket is the only new
-interface and requires the per-instance token. For a cooperative model, the host
-resolves each call to an active run and re-checks the agent's declared tools and
-active capabilities, so an undeclared or undeclared-for-this-run tool is
-rejected. A compromised agent controls its server process and can read the
-broker token, so it can claim another **concurrently active** session in the same
-container and borrow that run's agent/tool set; it cannot reach a tool that no
-agent in the container declares. That host-side check is defense-in-depth, not a
+For a cooperative model, the host resolves each call to an active run and
+re-checks the agent's declared tools and active capabilities, so an undeclared
+or undeclared-for-this-run tool is rejected. A compromised agent controls its
+server process and can read the broker token, so it can claim another
+**concurrently active** session in the same container and borrow that run's
+agent/tool set; it cannot reach a tool that no agent in the container declares
+or any sidecar/relay socket. That host-side check is defense-in-depth, not a
 boundary: the container is the boundary.
 
-Inputs and outputs are bounded by bytes and the call by `timeoutMs`; a handler
-that ignores `signal` may continue after the call has failed. Broker egress
-bytes are not measured by budgets. The broker and its token exist only when at
-least one brokered tool is configured, the token is mounted read-only and is
-absent from the generated config and agent environment, and the broker socket is
-removed when the executor closes.
+The broker sidecar is a separate container (`foundry-<instance>-broker`) with
+`--network none`, a read-only root, no writable host bind mounts, tmpfs `/tmp`
+and a minimal HOME only, `--cap-drop ALL`, `no-new-privileges`, host UID/GID and
+container memory/CPU/PID limits from `runtime.broker` (defaults 512 MiB, 1 CPU,
+256 PIDs). Host-owned control and egress sockets, copied module bundles, the
+manifest and sidecar token are mounted read-only; files are created before
+container start. Modules are self-contained ESM bundles copied by the host (no
+host `node_modules` or workspace mount). The supervisor validates every unique
+`(module, export)` function at boot with a credential-free, bounded validation
+worker. It spawns a fresh worker process group per call (at most 8 active),
+passes only that tool's non-secret options and its declared credential map over
+IPC, and clips handler-authored progress/error output so plugin output cannot
+close the shared channel. Host input/output bounds and values are revalidated on
+the host; an oversized result fails only its call without emitting an oversized
+frame.
 
-The first-party GitHub plugin follows the same model: its GitHub token lives
-only on the host, the origin is fixed to `api.github.com`, reads use a path
-allowlist, and writes require an explicit `writes.allow` entry plus an optional
-`authorize` callback. An optional `policy(request, context)` callback evaluates
-every read and write with run/session/agent/call attribution and fails closed
-before any upstream fetch, allowing per-agent repository/path/method scopes.
-Its audit entry records run/session/agent/call identity, method, path, status,
-duration, operation, authorization and policy decisions and byte counts, never
-the token or request or response bodies. The first-party `http_get` plugin has
-matching per-hop `authorize(request, context)` and `audit(entry)` hooks; its
-global host allowlist and SSRF checks remain the outer invariant. For both
-plugins the effective restriction also includes the upstream credential scope
-(for GitHub, the token's own repository and permission scope).
+Control uses a mutual `FOUNDRY/1` HMAC handshake with the per-instance sidecar
+token, enforces one accepted supervisor connection, and treats control-channel
+loss, malformed/oversized core frames or a hung cancellation as fail-closed: the
+host removes the sidecar container, fails active calls `RUN_FAILED`, marks the
+broker unavailable for that `Foundry` instance and does not auto-restart it.
+On timeout, abort, budget stop or policy violation the supervisor sends
+`SIGTERM` to the worker's process group, waits a bounded grace, then sends
+`SIGKILL`; the host container-kill backstop removes the sidecar if the
+supervisor does not acknowledge cancellation within one second. This closes the
+v1 signal-ignoring-handler gap (FUP-24). Worker OOM kills fail that call;
+supervisor/container OOM or crashes fail all active calls closed.
 
-A workflow `tool` step calls the same host handler directly, without an agent
-turn. It is still trusted host code: the handler's own egress and credential
-scope apply, and the workflow gets the same input/output/time bounds. The tool
-must opt in with `workflow` (default true); a handler that needs an agent or
-session context should set `workflow: false`.
+`context.fetch` is constrained by the host core egress relay, not by handler
+cooperation. Every request carries a per-call token reusable only across
+multiple HTTP requests during that active call and rejected after completion,
+cancellation, duplication or expiry. The relay validates scheme, exact
+host/effective port against the tool's declared origins (bare host normalizes to
+HTTPS; plaintext requires explicit `http://`; no HTTPS-to-HTTP downgrade),
+uppercase method allowlist (default `GET`/`HEAD`; `CONNECT`, `TRACE`, `PRI` and
+upgrades refused), rejects userinfo/fragments/malformed or non-authority targets,
+ignores and rewrites worker `Host` from the validated absolute URL, performs TLS
+certificate and hostname/SNI validation, does not follow redirects, and strips
+hop-by-hop/token headers. Hostname origins resolve to all addresses and reject
+loopback, private, link-local, multicast and reserved addresses (matching the
+SSRF guard); the relay pins one validated address for the connection with no
+second DNS resolution between validation and connect, preventing rebinding
+TOCTOU. Explicit IP-literal origins are operator configuration and grant that
+literal host. Request plus response body bytes across all requests in a call are
+bounded by `maxEgressBytes` (1..16 MiB, default 1 MiB), with fixed header caps; a
+denied request opens no upstream connection, and policy/token/SSRF/byte/header
+violations invalidate the token, abort upstream requests, kill the worker and
+fail the call closed `RUN_FAILED` even if the handler catches the `fetch` error.
+An omitted `egress` denies all network. Sidecar request/response body bytes are
+accounted in optional `RunUsage.brokerEgressBytes`; budgets do not gain a byte
+dimension.
 
-**Today:** accepted. Treat a brokered tool as trusted host code that intentionally
-extends the agent's reach. Give it the narrowest possible credentials and its own
-host-side allowlist, treat its output as untrusted prompt input, and prefer a
-future broker sidecar that enforces egress at the network layer.
+Sidecar tool credentials are resolved and refreshed by a dedicated in-memory
+host store (not the disk-writing proxy credential file), bounded to 4 KiB per
+value and 64 KiB per tool, sent only inside the authenticated per-call control
+frame and passed only to the declaring tool's worker IPC context; environment,
+argv, manifest, modules, token files and core-generated diagnostics/events never
+receive credential values or egress tokens. Handler-authored output and errors
+are untrusted plugin output: a trusted bundle can still echo its own inputs or
+credentials, so core makes no promise to redact arbitrary handler output.
+
+Workflow `tool` steps in sidecar mode use a trusted host invoker that lazily
+starts the broker runtime without an agent or proxy container; the same
+input/output/deadline/cancellation/credential/egress/resource bounds apply and
+bytes aggregate into workflow usage. Host-mode workflows keep calling `execute`
+directly. The broker IPC directory uses the same safe-root/owner/marker rules as
+executor IPC and is included in cleanup and orphan reaping, as is the broker
+container.
+
+Residual risks to document:
+
+- The container daemon, configured image and plugin bundles are trusted code; a
+  malicious bundle can read files mounted into its sidecar (non-secret manifest,
+  modules and sidecar token) and attack the supervisor/sockets within the same
+  container, though not host files/network or another tool's credentials through
+  normal isolation. Plugin code is trusted; sidecar isolation limits runtime
+  blast radius, not malicious plugins/infrastructure.
+- Workers share the sidecar container with the supervisor; credential separation
+  is a per-worker context, not a hard multi-tenant boundary against a
+  compromised image/plugin.
+- A handler can exfiltrate tool input to a host it is explicitly allowed to
+  contact; egress allowlists are capability grants. Response text remains
+  untrusted prompt input.
+- Egress policy is operator configuration; model input can influence paths and
+  request bodies but not allowed origins/methods. Explicit IP-literal origins
+  grant that literal host by operator choice.
+- Sidecar resource limits are cgroup/process guardrails, not protection against
+  kernel/container-runtime vulnerabilities; a sidecar crash fails calls closed
+  and requires executor cleanup.
+- `runtime.broker.mode: "host"` preserves the v1 trusted host-handler model: the
+  handler runs with the caller's privileges, declarative `egress` and
+  `maxEgressBytes` are not enforced, cancellation is cooperative, and a handler
+  that ignores `signal` can keep running after the call fails. It is an explicit
+  pre-migration compatibility path and is removed before 1.0 (FUP-27).
+- First-party `http_get` and GitHub host-mode plugins retain their own allowlist,
+  SSRF, redirect, policy/audit and credential logic until sidecar bundles are
+  published. Sidecar handlers have no generic host callback bridge; a narrowly
+  typed declarative hook would require a separate design (FUP-28).
+
+**Today:** sidecar mode is the isolated default and closes FUP-24; treat
+brokered tools as intentional egress capabilities, give them the narrowest
+credentials/egress and treat their output as untrusted prompt input. Use host
+mode only for legacy execute-only plugins during migration and review those
+plugin packages as trusted host code.
 
 ### T19. Vertex provider route credentials
 

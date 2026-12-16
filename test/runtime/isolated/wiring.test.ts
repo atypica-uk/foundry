@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -19,7 +19,12 @@ import type {
   BrokerSession,
   BrokerSessionRegistry,
 } from "../../../src/runtime/isolated/broker";
+import type {
+  BrokerRuntime,
+  BrokerRuntimeOptions,
+} from "../../../src/runtime/isolated/brokerRuntime";
 import type { FoundryEvent, RunInput, RunUsage } from "../../../src/runtime/events";
+import { usageToJson } from "../../../src/runtime/usage";
 import {
   waitForReadiness,
   type ContainerSetOptions,
@@ -348,6 +353,7 @@ function createFakeControl(options: FakeControlOptions = {}) {
 interface BootInternals {
   __unixFetch?: typeof createUnixFetch;
   __createControlClient?: (options: ControlClientOptions) => ControlClient;
+  __createBrokerRuntime?: (options: BrokerRuntimeOptions) => BrokerRuntime;
   __reapOrphans?: (resolved: ResolvedIsolatedConfig) => void | Promise<void>;
 }
 
@@ -374,6 +380,7 @@ async function makeFoundry(
         mode: "isolated",
         workspace,
         proxy: { credentials: { openai: "sk-test" } },
+        broker: { mode: "host" },
       },
       ...overrides,
     },
@@ -766,6 +773,83 @@ describe("createFoundry (isolated)", () => {
       tools: ["lookup"],
     });
     expect(sessions?.resolve("ses_1")).toBeUndefined();
+  });
+
+  it("aggregates broker sidecar egress bytes into terminal run usage", async () => {
+    let runtimeOptions: BrokerRuntimeOptions | undefined;
+    let sessions: BrokerSessionRegistry | undefined;
+    const modulePath = path.join(root, "sidecar-handler.mjs");
+    writeFileSync(modulePath, `export async function run() { return { content: "ok" }; }\n`);
+    const { client } = createFakeClient({
+      onPrompt: () => {
+        const session = sessions?.resolve("ses_1");
+        if (session !== undefined) runtimeOptions?.onEgressBytes?.(session.runID, 42);
+      },
+    });
+    serve(client);
+    const { executor } = createFakeExecutor();
+    const fakeRuntime: BrokerRuntime = {
+      start: async () => {},
+      attachAgentFrontend: async () => {
+        throw new Error("not used");
+      },
+      invokeSidecarTool: async () => {
+        throw new Error("not used");
+      },
+      close: async () => {},
+    };
+    const agent = defineAgent({
+      id: "architect",
+      description: "d",
+      system: "s",
+      tools: ["lookup"],
+    });
+    const plugin: FoundryPlugin = {
+      id: "atypica.wiring-sidecar-usage",
+      apiVersion: 1,
+      brokeredTools: [
+        {
+          name: "lookup",
+          description: "Look up.",
+          input: { type: "object" },
+          sidecar: { module: modulePath, export: "run" },
+        },
+      ],
+    };
+    const foundry = await makeFoundry(
+      (_resolved, _manifest, _config, options) => {
+        sessions = options?.brokerSessions;
+        return executor;
+      },
+      {
+        agents: [agent],
+        plugins: [plugin],
+        runtime: {
+          mode: "isolated",
+          workspace,
+          proxy: { credentials: { openai: "sk-test" } },
+          broker: { mode: "sidecar" },
+        },
+      },
+      {
+        __createBrokerRuntime: (options) => {
+          runtimeOptions = options;
+          return fakeRuntime;
+        },
+      },
+    );
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "design", directory: workspace }),
+    );
+    const terminal = events.at(-1);
+    expect(terminal?.type).toBe("run.completed");
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.usage?.brokerEgressBytes).toBe(42);
+    expect(usageToJson(terminal.result.usage!)).toMatchObject({
+      brokerEgressBytes: 42,
+    });
+    await foundry.close();
   });
 
   it("reaps orphans before starting the executor", async () => {

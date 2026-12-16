@@ -38,12 +38,17 @@ export {
   type IsolatedWorkspaceOptions,
   type HostCaptureOptions,
   type AgentsConfig,
+  type BrokerMode,
+  type BrokerRuntimeOptions,
+  type ResolvedBrokerRuntimeOptions,
 } from "./config/config";
 
 export {
   PLUGIN_API_VERSION,
   type BrokeredTool,
   type BrokeredToolContext,
+  type BrokeredToolSidecarContext,
+  type BrokeredToolSidecarHandler,
   type CredentialSource,
   type EventSink,
   type ExecutorEvent,
@@ -55,6 +60,7 @@ export {
   type ModelVariant,
   type ProviderAuth,
   type ProviderRoute,
+  type SidecarBrokeredTool,
   type SinkEvent,
   type SinkScope,
 } from "./plugins/contract";

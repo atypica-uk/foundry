@@ -19,6 +19,8 @@ RUN npm run build \
   && test -f dist/plugins/git-tools/index.js \
   && test -f dist/plugins/git-tools/package.json \
   && test -f dist/broker/client.js \
+  && test -f dist/broker/sidecar.js \
+  && test -f dist/broker/worker.js \
   && test -f dist/plugins/broker/index.js \
   && test -f dist/plugins/broker/package.json \
   && test -f dist/server.js \
@@ -67,6 +69,8 @@ RUN test -f /opt/foundry/plugins/guard/index.js \
   && test -f /opt/foundry/plugins/git-tools/package.json \
   && test -f /opt/foundry/git-tools/index.js \
   && test -f /opt/foundry/broker/client.js \
+  && test -f /opt/foundry/broker/sidecar.js \
+  && test -f /opt/foundry/broker/worker.js \
   && test -f /opt/foundry/plugins/broker/index.js \
   && test -f /opt/foundry/plugins/broker/package.json \
   && test -f /opt/foundry/server.js \

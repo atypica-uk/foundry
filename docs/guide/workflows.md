@@ -420,8 +420,9 @@ fatal command failure is followed by `workflow.failed`.
 
 ## Host-executed tool steps
 
-A **tool node** calls a configured brokered tool on the host and stores its
-content as an artifact, without an agent turn:
+A **tool node** calls a configured brokered tool on the host (through the
+broker sidecar in default isolated sidecar mode) and stores its content as an
+artifact, without an agent turn:
 
 ```ts
 interface ToolStepDescriptor {
@@ -456,6 +457,13 @@ interface ToolStepDescriptor {
 - Input is serialized and bounded; the handler gets a synthetic run/session
   context and the workflow abort signal. Timeout, input size and output size
   use the tool's bounds.
+- In sidecar mode a tool-only workflow lazily starts the broker runtime and
+  sidecar without starting the agent or proxy container; it enforces the same
+  deadlines, hard cancellation, credentials, egress policy and
+  `RunUsage.brokerEgressBytes` accounting, aggregated into the workflow usage.
+  A lazy startup failure is surfaced as a failed tool step (`RUN_FAILED`) and
+  cached for that `Foundry` instance rather than retried. Host-mode workflows
+  keep calling the trusted host `execute` handler directly.
 - The artifact is the tool's `content`. When `produces.schema` is present, the
   content is parsed and validated; a mismatch fails `ARTIFACT_VALIDATION_FAILED`.
 - An `isError` result fails the workflow unless `failOnError: false`, in which

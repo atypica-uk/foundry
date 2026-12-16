@@ -79,7 +79,7 @@ export function performClientHandshake(
   const maxBytes = options.maxBytes ?? DEFAULT_HANDSHAKE_MAX_BYTES;
 
   return new Promise<boolean>((resolve) => {
-    let buffer = Buffer.alloc(0);
+    let buffer: Buffer = Buffer.alloc(0);
     let settled = false;
     const expected = handshakeDigest(password, challenge);
     const timer = setTimeout(() => finish(false), timeoutMs);
@@ -145,7 +145,7 @@ export function performServerHandshake(
   const maxBytes = options.maxBytes ?? DEFAULT_HANDSHAKE_MAX_BYTES;
 
   return new Promise<boolean>((resolve) => {
-    let buffer = Buffer.alloc(0);
+    let buffer: Buffer = Buffer.alloc(0);
     let settled = false;
     const timer = setTimeout(() => finish(false), timeoutMs);
 
@@ -191,6 +191,172 @@ export function performServerHandshake(
     const onError = () => finish(false);
     const onClose = () => finish(false);
 
+    socket.on("data", onData);
+    socket.on("error", onError);
+    socket.on("close", onClose);
+  });
+}
+
+
+/**
+ * Performs the host side of a mutual handshake: the host challenges first,
+ * then the peer challenges back so the sidecar proves the token in both
+ * directions.
+ */
+export function performMutualServerHandshake(
+  socket: Socket,
+  password: string,
+  options: HandshakeOptions = {},
+): Promise<boolean> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
+  const maxBytes = options.maxBytes ?? DEFAULT_HANDSHAKE_MAX_BYTES;
+  return new Promise<boolean>((resolve) => {
+    let buffer: Buffer = Buffer.alloc(0);
+    let settled = false;
+    let stage = 0;
+    const challenge = createHandshakeChallenge();
+    const expected = handshakeDigest(password, challenge);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.removeListener("data", onData);
+      socket.removeListener("error", onError);
+      socket.removeListener("close", onClose);
+    };
+
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (!ok) {
+        socket.destroy();
+        resolve(false);
+        return;
+      }
+      socket.pause();
+      resolve(true);
+    };
+
+    const onData = (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      for (;;) {
+        let parsed: ReadLineResult | undefined;
+        try {
+          parsed = readLine(buffer, maxBytes);
+        } catch {
+          finish(false);
+          return;
+        }
+        if (parsed === undefined) return;
+        buffer = parsed.rest;
+        const match = /^FOUNDRY\/1 ([A-Za-z0-9_-]{1,256})$/.exec(parsed.line);
+        if (match === null) {
+          finish(false);
+          return;
+        }
+        if (stage === 0) {
+          if (!safeEqual(match[1]!, expected)) {
+            finish(false);
+            return;
+          }
+          stage = 1;
+          continue;
+        }
+        if (stage === 1) {
+          socket.write(handshakeResponseLine(password, match[1]!));
+          if (buffer.length > 0) socket.unshift(buffer);
+          finish(true);
+          return;
+        }
+      }
+    };
+
+    const onError = () => finish(false);
+    const onClose = () => finish(false);
+    socket.on("data", onData);
+    socket.on("error", onError);
+    socket.on("close", onClose);
+    socket.write(handshakeRequestLine(challenge));
+  });
+}
+
+/**
+ * Performs the peer side of a mutual handshake with the host.
+ *
+ * The host sends its challenge first; this replies with the HMAC and sends a
+ * reciprocal challenge, then verifies the host's response.
+ */
+export function performMutualClientHandshake(
+  socket: Socket,
+  password: string,
+  options: HandshakeOptions = {},
+): Promise<boolean> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
+  const maxBytes = options.maxBytes ?? DEFAULT_HANDSHAKE_MAX_BYTES;
+  return new Promise<boolean>((resolve) => {
+    let buffer: Buffer = Buffer.alloc(0);
+    let settled = false;
+    let stage = 0;
+    const challenge = createHandshakeChallenge();
+    const expected = handshakeDigest(password, challenge);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.removeListener("data", onData);
+      socket.removeListener("error", onError);
+      socket.removeListener("close", onClose);
+    };
+
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (!ok) {
+        socket.destroy();
+        resolve(false);
+        return;
+      }
+      socket.pause();
+      resolve(true);
+    };
+
+    const onData = (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      for (;;) {
+        let parsed: ReadLineResult | undefined;
+        try {
+          parsed = readLine(buffer, maxBytes);
+        } catch {
+          finish(false);
+          return;
+        }
+        if (parsed === undefined) return;
+        buffer = parsed.rest;
+        const match = /^FOUNDRY\/1 ([A-Za-z0-9_-]{1,256})$/.exec(parsed.line);
+        if (match === null) {
+          finish(false);
+          return;
+        }
+        if (stage === 0) {
+          socket.write(handshakeResponseLine(password, match[1]!));
+          socket.write(handshakeRequestLine(challenge));
+          stage = 1;
+          continue;
+        }
+        if (!safeEqual(match[1]!, expected)) {
+          finish(false);
+          return;
+        }
+        if (buffer.length > 0) socket.unshift(buffer);
+        finish(true);
+        return;
+      }
+    };
+
+    const onError = () => finish(false);
+    const onClose = () => finish(false);
     socket.on("data", onData);
     socket.on("error", onError);
     socket.on("close", onClose);
