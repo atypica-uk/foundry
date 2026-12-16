@@ -61,6 +61,8 @@ export interface RunUsage {
   model?: ConcreteModel;
   attempts?: number;
   tools?: Record<string, { started: number; completed: number; failed: number }>;
+  /** Request plus response body bytes sent through the broker sidecar egress relay. */
+  brokerEgressBytes?: number;
   reported?: boolean;
   /** True when the run sent a budget wrap-up prompt. */
   wrapUp?: boolean;

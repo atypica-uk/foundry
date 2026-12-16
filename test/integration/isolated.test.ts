@@ -84,6 +84,13 @@ interface ContainerInspect {
     Mounts?: ContainerMount[];
     Tmpfs?: Record<string, string>;
     PortBindings?: Record<string, unknown>;
+    ReadonlyRootfs?: boolean;
+    Memory?: number;
+    MemorySwap?: number;
+    NanoCpus?: number;
+    PidsLimit?: number | null;
+    CapDrop?: string[];
+    SecurityOpt?: string[];
   };
   Path: string;
   Args: string[] | null;
@@ -2228,4 +2235,331 @@ describeIntegration("isolated container integration", () => {
       rmSync(workspace, { recursive: true, force: true });
     }
   }, 900_000);
+  it("runs workflow-only sidecar tools with a networkless resource-bounded broker and cleans up", async () => {
+    ensureImage();
+    const workspace = mkdtempSync(join(tmpdir(), "foundry-sidecar-integration-"));
+    const modulePath = join(workspace, "sidecar-handler.mjs");
+    const deniedModulePath = join(workspace, "sidecar-denied-handler.mjs");
+    const hangModulePath = join(workspace, "sidecar-hang-handler.mjs");
+    const upstreamBody = "SIDECAR_WORKFLOW_OK";
+    let server: ReturnType<typeof createHttpServer> | undefined;
+    let foundry: Awaited<ReturnType<typeof createFoundry>> | undefined;
+    const hits: string[] = [];
+    try {
+      server = createHttpServer((request, response) => {
+        hits.push(request.url ?? "");
+        if (request.url === "/large") {
+          response.end("x".repeat(1_100_000));
+          return;
+        }
+        response.end(upstreamBody);
+      });
+      const port = await new Promise<number>((resolve, reject) => {
+        server!.once("error", reject);
+        server!.listen(0, "127.0.0.1", () => {
+          const address = server!.address();
+          if (typeof address !== "object" || address === null) {
+            reject(new Error("test server did not bind"));
+            return;
+          }
+          resolve(address.port);
+        });
+      });
+      writeFileSync(
+        modulePath,
+        `export async function run(input, context) {
+          let directFailed = false;
+          try {
+            await fetch(input.url);
+          } catch {
+            directFailed = true;
+          }
+          const response = await context.fetch(input.url);
+          return { content: JSON.stringify({ directFailed, body: await response.text() }) };
+        }\n`,
+      );
+      writeFileSync(
+        deniedModulePath,
+        `export async function run(input, context) {
+          try {
+            await context.fetch(input.url);
+            return { content: "unexpected" };
+          } catch {
+            return { content: "caught" };
+          }
+        }\n`,
+      );
+      writeFileSync(
+        hangModulePath,
+        `import { spawn } from "node:child_process";
+export async function run() {
+  spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  await new Promise(() => {});
+}\n`,
+      );
+      const policy = defineModelPolicy({
+        tiers: {
+          fast: primaryModel,
+          balanced: primaryModel,
+          powerful: secondaryModel,
+        },
+        defaultTier: "balanced",
+      });
+      foundry = await createFoundry({
+        modelPolicy: policy,
+        agents: [],
+        validateModels: false,
+        runtime: {
+          mode: "isolated",
+          workspace,
+          image,
+          proxy: { credentials: { [providerName]: providerKey } },
+          broker: { mode: "sidecar" },
+        },
+        plugins: [
+          {
+            id: "atypica.sidecar-integration",
+            apiVersion: 1,
+            brokeredTools: [
+              {
+                name: "docs_lookup",
+                description: "Look up a documentation topic over the broker sidecar.",
+                input: {
+                  type: "object",
+                  properties: { topic: { type: "string" } },
+                  required: ["topic"],
+                },
+                egress: { hosts: [`http://127.0.0.1:${port}`], methods: ["GET"] },
+                maxEgressBytes: 1_048_576,
+                sidecar: {
+                  module: modulePath,
+                  export: "run",
+                  options: { source: "integration" },
+                  credentials: { API_KEY: "integration-sidecar-secret" },
+                },
+              },
+              {
+                name: "denied_lookup",
+                description: "Tool with no egress declaration.",
+                input: { type: "object" },
+                sidecar: { module: deniedModulePath, export: "run" },
+              },
+              {
+                name: "hang_lookup",
+                description: "Tool that ignores cancellation.",
+                input: { type: "object" },
+                timeoutMs: 1_000,
+                sidecar: { module: hangModulePath, export: "run" },
+              },
+            ],
+          },
+        ],
+      });
+      const workflow = defineWorkflow({
+        id: "sidecar-workflow",
+        steps: [
+          {
+            type: "tool",
+            id: "lookup",
+            tool: "docs_lookup",
+            input: { url: `http://127.0.0.1:${port}/sidecar?topic=foundry` },
+            produces: { name: "document" },
+          },
+        ],
+      });
+
+      const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+      expect(JSON.parse(String(result.artifacts.document))).toEqual({
+        directFailed: true,
+        body: upstreamBody,
+      });
+      expect(result.usage?.brokerEgressBytes).toBe(Buffer.byteLength(upstreamBody));
+      expect(hits).toEqual(["/sidecar?topic=foundry"]);
+      expect(foundry.instanceID).toBeTypeOf("string");
+      const sidecarName = `foundry-${foundry.instanceID}-broker`;
+      const info = inspectContainer(sidecarName);
+      expect(info.HostConfig.NetworkMode).toBe("none");
+      expect(info.HostConfig.ReadonlyRootfs).toBe(true);
+      expect(info.HostConfig.Memory).toBe(512 * 1024 * 1024);
+      expect(info.HostConfig.MemorySwap).toBe(512 * 1024 * 1024);
+      expect(info.HostConfig.NanoCpus).toBe(1_000_000_000);
+      expect(info.HostConfig.PidsLimit).toBe(256);
+      expect(info.HostConfig.CapDrop).toContain("ALL");
+      expect((info.HostConfig.SecurityOpt ?? []).join(" ")).toContain("no-new-privileges");
+      expect(info.Config.Env ?? []).toContain("FOUNDRY_ROLE=broker");
+      const sidecarEnv = (info.Config.Env ?? []).join("\n");
+      expect(sidecarEnv).not.toContain("integration-sidecar-secret");
+      expect(sidecarEnv).not.toContain("OPENAI_API_KEY");
+      const mounts = info.HostConfig.Mounts ?? [];
+      expect(mounts.every((mount) => mount.RW !== true)).toBe(true);
+      expect(mounts.map((mount) => mount.Target).sort()).toEqual([
+        "/opt/foundry/broker-sidecar-token",
+        "/opt/foundry/broker/manifest.json",
+        "/opt/foundry/broker/modules",
+        "/run/foundry-broker",
+      ].sort());
+      expect(JSON.stringify(info.Args ?? [])).not.toContain("integration-sidecar-secret");
+      expect(sidecarEnv).toContain("FOUNDRY_BROKER_TOKEN_FILE=/opt/foundry/broker-sidecar-token");
+
+      const deniedWorkflow = defineWorkflow({
+        id: "sidecar-denied-workflow",
+        steps: [
+          {
+            type: "tool",
+            id: "denied",
+            tool: "denied_lookup",
+            input: { url: `http://127.0.0.1:${port}/denied` },
+            produces: { name: "document" },
+          },
+        ],
+      });
+      await expect(
+        runWorkflow(foundry, deniedWorkflow, { prompt: "go" }),
+      ).rejects.toThrow(/denied|Egress origin/i);
+      expect(hits).toEqual(["/sidecar?topic=foundry"]);
+
+      const largeWorkflow = defineWorkflow({
+        id: "sidecar-large-workflow",
+        steps: [
+          {
+            type: "tool",
+            id: "large",
+            tool: "docs_lookup",
+            input: { url: `http://127.0.0.1:${port}/large` },
+            produces: { name: "document" },
+          },
+        ],
+      });
+      await expect(
+        runWorkflow(foundry, largeWorkflow, { prompt: "go" }),
+      ).rejects.toThrow(/maxEgressBytes/);
+      expect(hits).toEqual(["/sidecar?topic=foundry", "/large"]);
+
+      const hangWorkflow = defineWorkflow({
+        id: "sidecar-hang-workflow",
+        steps: [
+          {
+            type: "tool",
+            id: "hang",
+            tool: "hang_lookup",
+            input: {},
+            produces: { name: "document" },
+          },
+        ],
+      });
+      await expect(
+        runWorkflow(foundry, hangWorkflow, { prompt: "go" }),
+      ).rejects.toThrow(/timed out/);
+      await pollUntil("sidecar worker cleanup", 5_000, 100, () => {
+        const processes = docker([
+          "exec",
+          sidecarName,
+          "sh",
+          "-c",
+          "for f in /proc/[0-9]*/cmdline; do cat \"$f\" 2>/dev/null; echo; done",
+        ]);
+        return processes.includes("/opt/foundry/broker/worker.js") ? undefined : true;
+      });
+
+      const again = await runWorkflow(foundry, workflow, { prompt: "go" });
+      expect(JSON.parse(String(again.artifacts.document)).body).toBe(upstreamBody);
+      expect(hits).toEqual(["/sidecar?topic=foundry", "/large", "/sidecar?topic=foundry"]);
+
+      await foundry.close();
+      foundry = undefined;
+      expect(() => inspectContainer(sidecarName)).toThrow();
+      expect(existsSync(modulePath)).toBe(true);
+    } finally {
+      try {
+        await foundry?.close();
+      } catch {}
+      if (server !== undefined) {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server!.close(() => resolve()));
+      }
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  }, 900_000);
+
+  it("kills the sidecar container when the supervisor hangs during cancellation", async () => {
+    ensureImage();
+    const workspace = mkdtempSync(join(tmpdir(), "foundry-sidecar-backstop-"));
+    const modulePath = join(workspace, "hang-supervisor.mjs");
+    let foundry: Awaited<ReturnType<typeof createFoundry>> | undefined;
+    try {
+      writeFileSync(
+        modulePath,
+        `export async function run() {
+  process.kill(process.ppid, "SIGSTOP");
+  await new Promise(() => {});
+}\n`,
+      );
+      const policy = defineModelPolicy({
+        tiers: {
+          fast: primaryModel,
+          balanced: primaryModel,
+          powerful: secondaryModel,
+        },
+        defaultTier: "balanced",
+      });
+      foundry = await createFoundry({
+        modelPolicy: policy,
+        agents: [],
+        validateModels: false,
+        runtime: {
+          mode: "isolated",
+          workspace,
+          image,
+          proxy: { credentials: { [providerName]: providerKey } },
+          broker: { mode: "sidecar" },
+        },
+        plugins: [
+          {
+            id: "atypica.sidecar-backstop",
+            apiVersion: 1,
+            brokeredTools: [
+              {
+                name: "docs_lookup",
+                description: "Hang the supervisor during cancellation.",
+                input: { type: "object" },
+                timeoutMs: 500,
+                sidecar: { module: modulePath, export: "run" },
+              },
+            ],
+          },
+        ],
+      });
+      const workflow = defineWorkflow({
+        id: "sidecar-backstop-workflow",
+        steps: [
+          {
+            type: "tool",
+            id: "hang",
+            tool: "docs_lookup",
+            input: {},
+            produces: { name: "document" },
+          },
+        ],
+      });
+      await expect(
+        runWorkflow(foundry, workflow, { prompt: "go" }),
+      ).rejects.toThrow(/timed out/);
+      expect(foundry.instanceID).toBeTypeOf("string");
+      const sidecarName = `foundry-${foundry.instanceID}-broker`;
+      await pollUntil("sidecar backstop removal", 8_000, 100, () => {
+        try {
+          inspectContainer(sidecarName);
+          return undefined;
+        } catch {
+          return true;
+        }
+      });
+    } finally {
+      try {
+        await foundry?.close();
+      } catch {}
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  }, 900_000);
+
 });

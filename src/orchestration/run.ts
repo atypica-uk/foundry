@@ -65,6 +65,7 @@ import {
 } from "../plugins/limits";
 import type { ToolResult } from "../descriptors/tool";
 import {
+  brokerToolInvoker,
   brokeredTool,
   dispatchSink,
   knownBrokeredTools,
@@ -408,7 +409,17 @@ function aggregateUsage(usage: RunUsage, workflowStart: number): RunUsage {
     durationMs: Date.now() - workflowStart,
   };
   if (usage.tools !== undefined) result.tools = usage.tools;
+  if (usage.brokerEgressBytes !== undefined) {
+    result.brokerEgressBytes = usage.brokerEgressBytes;
+  }
   return result;
+}
+
+function brokerEgressUsage(bytes: number): RunUsage | undefined {
+  if (bytes <= 0) return undefined;
+  const usage = emptyRunUsage();
+  usage.brokerEgressBytes = bytes;
+  return usage;
 }
 
 function addStepUsage(total: RunUsage, result: StepResult): RunUsage {
@@ -1100,35 +1111,40 @@ async function* executeTool(
   if (input.signal?.aborted) controller.abort();
   else input.signal?.addEventListener("abort", onAbort, { once: true });
 
-  if (tool.execute === undefined) {
-    clearTimeout(timer);
-    input.signal?.removeEventListener("abort", onAbort);
-    const failure = new WorkflowError({
-      code: "RUN_FAILED",
-      message: `Workflow "${workflow.id}" tool "${node.id}" has no execute handler in host broker mode`,
-      stepID: node.id,
-    });
-    yield {
-      type: "tool.failed",
-      workflowID: workflow.id,
-      toolID: node.id,
-      error: failure,
-      ...tagFields,
-    };
-    return { outcome: "failed", error: failure };
-  }
+  const invoker = brokerToolInvoker(foundry);
+  let egressBytes = 0;
+  const withUsage = (stepResult: StepResult): StepResult => {
+    const usage = brokerEgressUsage(egressBytes);
+    return usage === undefined ? stepResult : { ...stepResult, usage };
+  };
+  const toolContext = {
+    signal: controller.signal,
+    runID: context.runID,
+    sessionID: context.runID,
+    agentID: "workflow",
+    callID: newID("tool"),
+    progress: () => undefined,
+  };
   let result: ToolResult;
   try {
-    result = await tool.execute(toolInput, {
-      signal: controller.signal,
-      runID: context.runID,
-      sessionID: context.runID,
-      agentID: "workflow",
-      callID: newID("tool"),
-      progress: () => undefined,
-    });
+    if (invoker !== undefined) {
+      result = await invoker({
+        tool,
+        input: toolInput,
+        context: toolContext,
+        timeoutMs,
+        onEgressBytes: (bytes) => {
+          egressBytes = bytes;
+        },
+      });
+    } else {
+      if (tool.execute === undefined) {
+        throw new Error(`Brokered tool "${node.tool}" has no execute handler in host broker mode`);
+      }
+      result = await tool.execute(toolInput, toolContext);
+    }
   } catch (error) {
-    if (input.signal?.aborted && !timedOut) return { outcome: "aborted" };
+    if (input.signal?.aborted && !timedOut) return withUsage({ outcome: "aborted" });
     const failure = new WorkflowError({
       code: "RUN_FAILED",
       message: timedOut
@@ -1146,7 +1162,7 @@ async function* executeTool(
       error: failure,
       ...tagFields,
     };
-    return { outcome: "failed", error: failure };
+    return withUsage({ outcome: "failed", error: failure });
   } finally {
     clearTimeout(timer);
     input.signal?.removeEventListener("abort", onAbort);
@@ -1165,7 +1181,7 @@ async function* executeTool(
       error: failure,
       ...tagFields,
     };
-    return { outcome: "failed", error: failure };
+    return withUsage({ outcome: "failed", error: failure });
   }
   if (!isRecord(result) || typeof result.content !== "string") {
     const failure = new WorkflowError({
@@ -1180,7 +1196,7 @@ async function* executeTool(
       error: failure,
       ...tagFields,
     };
-    return { outcome: "failed", error: failure };
+    return withUsage({ outcome: "failed", error: failure });
   }
   const outputBytes = byteLength(result.content);
   if (outputBytes > maxOutputBytes) {
@@ -1196,7 +1212,7 @@ async function* executeTool(
       error: failure,
       ...tagFields,
     };
-    return { outcome: "failed", error: failure };
+    return withUsage({ outcome: "failed", error: failure });
   }
 
   const failed = result.isError === true;
@@ -1214,7 +1230,7 @@ async function* executeTool(
       error: failure,
       ...tagFields,
     };
-    return { outcome: "failed", error: failure };
+    return withUsage({ outcome: "failed", error: failure });
   }
 
   const parsed = parseArtifact(node.produces, result.content);
@@ -1231,7 +1247,7 @@ async function* executeTool(
       error: failure,
       ...tagFields,
     };
-    return { outcome: "failed", error: failure };
+    return withUsage({ outcome: "failed", error: failure });
   }
 
   artifacts[node.produces.name] = parsed.value;
@@ -1246,7 +1262,7 @@ async function* executeTool(
     outputBytes,
     ...tagFields,
   };
-  return { outcome: "completed" };
+  return withUsage({ outcome: "completed" });
 }
 
 async function* executeVerify(

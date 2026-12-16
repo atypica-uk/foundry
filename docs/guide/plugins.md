@@ -177,11 +177,13 @@ deliberate export path.
 
 ## Brokered tools
 
-A brokered tool is declared by a plugin and executes on the host, outside the
-isolated agent container. The agent sees a normal tool with a JSON schema; a
-call crosses an authenticated Unix socket. The handler closes over its own
-credentials and egress policy, so the agent container keeps `--network none`
-and never receives either.
+A brokered tool is declared by a plugin and gives an isolated agent a narrow
+capability without giving the agent container credentials or network. In the
+default isolated sidecar mode the handler runs as a self-contained ESM bundle in
+a networkless broker sidecar container. The agent sees a normal tool with a JSON
+schema and reaches it through the authenticated `broker.sock`; the host frontend
+checks the active run, declared tools and capabilities, enforces input/output/byte
+bounds, and proxies every handler `fetch` through a core egress relay.
 
 ```ts
 const httpGet = definePlugin({
@@ -198,49 +200,109 @@ const httpGet = definePlugin({
       },
       egress: { hosts: ["docs.example.com"], methods: ["GET"] },
       timeoutMs: 10_000,
-      async execute(input, context) {
-        context.progress("fetching");
-        const url = new URL(String((input as { url: string }).url));
-        if (!allowed(url)) return { content: "blocked", isError: true };
-        return { content: await fetchText(url, context.signal) };
+      maxEgressBytes: 1_048_576,
+      sidecar: {
+        module: "/opt/foundry-plugins/http-get/bundle.mjs",
+        export: "run",
+        options: { maxBytes: 128 * 1024 },
+        credentials: { API_KEY: process.env.DOCS_API_KEY },
       },
     },
   ],
 });
+
+// Optional sidecar handler bundle (bundle.mjs) shape:
+export async function run(input, context) {
+  context.progress("fetching");
+  const response = await context.fetch(
+    new URL(String(input.url), "https://docs.example.com"),
+  );
+  return { content: await response.text(), isError: !response.ok };
+}
 ```
 
-- The tool must be declared in the agent's `tools` list. In isolated mode an
-  omitted or empty list still means no executable tools. A per-turn
-  `CapabilitySet.tools` can narrow the list but cannot add to it.
-- Names are unique across built-in, custom and brokered tools. Shadowing is
-  rejected rather than resolved by order.
-- The handler runs in the host process with the caller's privileges. It is
-  trusted code; a throw, rejection or timeout becomes a failed tool call and
-  never crashes `Foundry`.
-- `timeoutMs` defaults to 30 s (maximum 300 s), `maxInputBytes` to 64 KiB
-  (maximum 1 MiB) and `maxOutputBytes` to 256 KiB (maximum 4 MiB). Exceeding a
-  bound fails closed without truncation.
-- `signal` aborts on caller abort, budget stop, deadline or channel loss. A
-  handler that ignores the signal may keep running after the call has failed.
-- `progress(status)` is best-effort; frames can be dropped after the call ends.
+- At least one of `sidecar` or legacy `execute` is required. Isolated mode
+  defaults to `runtime.broker.mode: "sidecar"` and rejects an execute-only tool
+  with `INVALID_DESCRIPTOR` naming the tool; select `mode: "host"` only for the
+  v1 compatibility path described below.
+- `sidecar.module` is an absolute regular file, at most 4 MiB, copied into the
+  broker's read-only module directory as a self-contained ESM bundle. Relative
+  or external imports that are not present in the image fail validation. The
+  host SHA-256-hashes the bytes and validates every unique `(module, export)`
+  pair before boot; return values are checked on each call.
+- `sidecar.options` is bounded, JSON-serializable, non-secret configuration (64
+  KiB maximum, 32 levels deep), delivered to the handler as
+  `context.options`. Put secrets in `sidecar.credentials`, not options: the
+  manifest is readable inside the sidecar.
+- `sidecar.credentials` accepts static strings or existing `{ getToken }`
+  sources (at most 16 keys matching `^[A-Z][A-Z0-9_]*$`, 4 KiB per value and 64
+  KiB total per tool). A dedicated host in-memory store resolves and refreshes
+  them without writing the proxy credentials file; only the declaring tool's
+  worker receives its own frozen credential map for that call. Initial failures
+  fail boot with `RUNTIME_BOOT_FAILED`; later refresh failures remove that
+  credential and fail future calls `RUN_FAILED`.
+- `egress` in sidecar mode is enforced. Hosts are exact origins (`https://host[:port]`
+  or `http://host[:port]`); a bare hostname defaults to HTTPS port 443, plaintext
+  requires explicit `http://`, userinfo, paths, queries, fragments, wildcards and
+  whitespace are rejected, and ports/schemes must match exactly so there is no
+  HTTPS-to-HTTP downgrade. `methods` defaults to `GET` and `HEAD` and rejects
+  `CONNECT`, `TRACE` and `PRI`. An omitted `egress` means no network: the first
+  `context.fetch` is a policy violation that fails the call closed.
+- `context.fetch` speaks HTTP(S) through the host relay; it does not follow
+  redirects automatically, validates TLS certificates and hostnames/SNI, ignores
+  worker-supplied `Host` headers, pins one SSRF-checked resolved address per
+  request (explicit IP-literal origins are operator configuration), and counts
+  request plus response bytes across all requests in the call against
+  `maxEgressBytes` (default 1 MiB, allowed 1..16 MiB). Policy denials, invalid or
+  expired tokens, SSRF refusals and byte/header bounds fail the call
+  authoritatively even if the handler catches the `fetch` error.
+- `timeoutMs` defaults to 30 s (maximum 300 s); `maxInputBytes` defaults to 64
+  KiB (maximum 1 MiB) and `maxOutputBytes` to 256 KiB (maximum 4 MiB).
+  Exceeding a bound fails closed without truncation. On timeout, caller abort,
+  budget stop, policy violation or channel loss the supervisor terminates the
+  worker process group with `SIGTERM` then `SIGKILL`; a host container-kill
+  backstop removes the sidecar if the supervisor does not acknowledge
+  cancellation within one second.
+- `context.signal` aborts on caller abort, budget stop, deadline or channel loss,
+  and `context.progress(status)` is best-effort (handler progress is clipped to 4
+  KiB and thrown error text to 8 KiB so plugin output cannot break the shared
+  channel). A handler cannot rely on cooperative cancellation: the process group
+  is killed regardless.
+- The broker sidecar uses `--network none`, a read-only root filesystem with no
+  writable host bind mounts, `--cap-drop ALL`, `no-new-privileges`, read-only
+  mounts for sockets, modules, manifest and token, and container memory/CPU/PID
+  limits configured by `runtime.broker` (`memoryMb` default 512, `cpus` default
+  1, `pidsLimit` default 256). The sidecar and its sockets exist only when at
+  least one brokered tool is configured.
 - `workflow` defaults to `true`. A tool that needs an agent/session context can
-  set `workflow: false`; workflows reject it before starting.
-- A workflow can call a configured brokered tool directly with a `tool` node,
-  without an agent turn. The node stores the tool's content as an artifact and
-  is never model-visible. See
+  set `workflow: false`; workflows reject it before starting. A workflow `tool`
+  node in sidecar mode calls a trusted host invoker that lazily starts the broker
+  runtime without starting an agent or proxy container, enforces the same bounds,
+  deadlines, cancellation, credentials and egress, and counts sidecar bytes in
+  `RunUsage.brokerEgressBytes` (aggregated into workflow usage too). See
   [Host-executed tool steps](workflows.md#host-executed-tool-steps).
-- Calls count in `RunUsage.tools` like any other tool. A workflow tool step
-  contributes no token, cost or turn usage, but its wall-clock time counts
-  toward the workflow duration.
-- `egress` is a declaration for auditing and first-party helpers. V1 cannot
-  enforce it against arbitrary host code: installing a brokered tool grants the
-  plugin's own egress policy, not necessarily the declared one. See the
-  [threat model](../security/threat-model.md#t18-brokered-tools-isolated).
+- Calls count in `RunUsage.tools` like any other tool. `RunUsage.brokerEgressBytes`
+  is optional additive accounting; budgets do not gain a byte dimension.
+- `runtime.broker.mode: "host"` is the explicit v1 compatibility escape hatch for
+  execute-only plugins: it runs `execute(input, context)` in the host process with
+  the caller's privileges and does not enforce declarative `egress`, `maxEgressBytes`
+  or hard cancellation. It is rejected outside isolated mode, and is scheduled
+  for removal before 1.0 (FUP-27). Existing `apiVersion: 1` descriptors remain
+  valid, but changing the isolated default to sidecar is a documented breaking
+  pre-1.0 behavior change with first-party plugin sidecar bundles as companion
+  migrations. Sidecar handlers receive no generic host callback bridge; required
+  policy/audit hooks need a narrowly typed declarative design (FUP-28).
 
-The broker starts only when at least one brokered tool is configured. Its
-socket and token are per-instance; the token is mounted read-only and never
-appears in the generated OpenCode config. The agent-side client registers the
-declared tools from a read-only manifest and forwards every call.
+The agent-facing broker starts only when at least one brokered tool is
+configured. Its `broker.sock` and `broker-token` are per-instance; the token is
+mounted read-only and never appears in the generated OpenCode config. The
+agent-side client registers the declared tools from a read-only manifest and
+forwards every call. The host-owned sidecar control and egress sockets are
+mounted read-only into the broker container, mutually authenticated with a
+separate per-instance sidecar token, and accept a single supervisor connection;
+losing that channel fails active calls closed and removes the sidecar container.
+See the [threat model](../security/threat-model.md#t18-brokered-tools-isolated)
+for the residual same-container trust boundary.
 
 ## First-party `http_get`
 
@@ -263,20 +325,24 @@ plugins: [
 ];
 ```
 
-It supports GET and HEAD only, requires exact hostnames (no wildcards or
-non-standard ports), refuses credentials in URLs, resolves and rejects
-private/loopback/link-local/reserved addresses before every request, re-checks
-redirects against the allowlist, and returns bounded textual responses. Binary
-content is refused. The plugin declares its egress hosts/methods for auditing;
-the handler still runs as trusted host code.
+The current host-mode plugin supports GET and HEAD only, requires exact
+hostnames (no wildcards or non-standard ports), refuses credentials in URLs,
+resolves and rejects private/loopback/link-local/reserved addresses before every
+request, re-checks redirects against the allowlist, and returns bounded textual
+responses. Binary content is refused. Existing releases use an `execute` handler
+and therefore require `runtime.broker.mode: "host"` until a sidecar bundle is
+published; in sidecar mode the core relay enforces the declared egress policy
+and bounds.
 
-`authorize(request, context)` can narrow hosts per agent or stage. It runs after
-the exact host allowlist check and before DNS resolution or fetch on every
-redirect hop, receives the Foundry `BrokeredToolContext` (`agentID`,
-`sessionID`, `runID`, `callID`, `signal`), and fails closed unless it returns
-`true`. `audit(entry)` receives the same call attribution plus method, final URL
-and host, status, duration, response bytes, redirect count, policy decision and
-a short error label, never response bodies.
+In host mode, `authorize(request, context)` can narrow hosts per agent or stage
+after the exact host allowlist check and before DNS resolution or fetch on every
+redirect hop, receiving `BrokeredToolContext` (`agentID`, `sessionID`, `runID`,
+`callID`, `signal`) and failing closed unless it returns `true`. `audit(entry)`
+receives the same call attribution plus method, final URL and host, status,
+duration, response bytes, redirect count, policy decision and a short error
+label, never response bodies. Sidecar handlers do not receive arbitrary host
+callbacks; serialize policy into `options` or wait for a narrowly typed
+declarative hook design (FUP-28).
 
 ## First-party GitHub API tools
 
@@ -300,8 +366,10 @@ plugins: [
 ];
 ```
 
-The token stays in the host process; the agent container remains on
-`--network none`. `token` accepts a static string or a refreshing `{ getToken }`
+The token stays in host memory (or a host-mode handler) and the agent container
+remains on `--network none`. Existing host-mode releases require
+`runtime.broker.mode: "host"` until a sidecar bundle is published; sidecar
+handlers receive only the declaring tool's credential map for that call. `token` accepts a static string or a refreshing `{ getToken }`
 source, and defaults to `GITHUB_TOKEN`. Reads are enabled by default for a fixed
 path allowlist on `api.github.com`: repositories, pull requests, issues,
 comments, reviews, files, commits, checks, contents, trees, labels, branches,

@@ -10,8 +10,10 @@ import { resolvePlugins } from "../plugins/resolve";
 import {
   BROKERED_TOOL_LOOKUP,
   BROKERED_TOOL_NAMES,
+  BROKER_TOOL_INVOKER,
   SINK_DISPATCH,
   readSinkContext,
+  type BrokerToolInvoker,
 } from "../plugins/sinkContext";
 import { loadAgents } from "../loader/loadAgents";
 import { validateCapabilities, type CapabilitySet } from "./capabilities";
@@ -61,6 +63,11 @@ import {
   createBrokerSessionRegistry,
   type BrokerSessionRegistry,
 } from "./isolated/broker";
+import {
+  createBrokerRuntime,
+  type BrokerRuntime,
+  type BrokerRuntimeOptions,
+} from "./isolated/brokerRuntime";
 import { resolveIsolatedConfig, type ResolvedIsolatedConfig } from "./isolated/config";
 import { generateOpenCodeConfig } from "./isolated/configFile";
 import { mapCapabilitySet } from "./isolated/capabilities";
@@ -144,6 +151,7 @@ interface FoundryInternals {
   __reapOrphans?: (resolved: ResolvedIsolatedConfig) => void | Promise<void>;
   __unixFetch?: typeof createUnixFetch;
   __createControlClient?: (options: ControlClientOptions) => ControlClient;
+  __createBrokerRuntime?: (options: BrokerRuntimeOptions) => BrokerRuntime;
   __captureRepoState?: typeof captureRepoStateInSandbox;
   __onIsolatedStart?: (info: {
     resolved: ResolvedIsolatedConfig;
@@ -555,6 +563,51 @@ export async function createFoundry(
     }
   }
 
+  const runBrokerEgress = new Map<string, number>();
+  let brokerRuntime: BrokerRuntime | undefined;
+  if (
+    isolated !== undefined &&
+    isolated.broker.mode === "sidecar" &&
+    resolvedPlugins.brokeredTools.length > 0
+  ) {
+    const factory = internals.__createBrokerRuntime ?? createBrokerRuntime;
+    brokerRuntime = factory({
+      resolved: isolated,
+      tools: resolvedPlugins.brokeredTools,
+      sessions: brokerSessions,
+      onEgressBytes: (runID, bytes) => {
+        if (!Number.isFinite(bytes) || bytes <= 0) return;
+        runBrokerEgress.set(runID, (runBrokerEgress.get(runID) ?? 0) + bytes);
+      },
+    });
+  }
+  const invokeSidecarTool: BrokerToolInvoker | undefined =
+    brokerRuntime === undefined
+      ? undefined
+      : async (request) => {
+          if (closed) {
+            throw new FoundryError({
+              code: "RUN_FAILED",
+              message: "Foundry is closed",
+            });
+          }
+          if (isolated !== undefined) await ensureReapedOrphans(isolated);
+          isolatedStarted = true;
+          const outcome = await brokerRuntime.invokeSidecarTool({
+            tool: request.tool,
+            input: request.input,
+            runID: request.context.runID,
+            sessionID: request.context.sessionID,
+            agentID: request.context.agentID,
+            callID: request.context.callID,
+            timeoutMs: request.timeoutMs,
+            signal: request.context.signal,
+            progress: request.context.progress,
+            onEgressBytes: request.onEgressBytes,
+          });
+          return outcome.result;
+        };
+
   const configuredModels = new Set<string>();
   const addConfiguredModel = (model: ConcreteModel): void => {
     configuredModels.add(`${model.providerID}/${model.modelID}`);
@@ -596,6 +649,7 @@ export async function createFoundry(
       onEvent: emitExecutorEvent,
       brokeredTools: resolvedPlugins.brokeredTools,
       brokerSessions,
+      ...(brokerRuntime === undefined ? {} : { brokerRuntime }),
     };
     return internals.__createExecutor
       ? internals.__createExecutor(resolved, manifest, configContent, options)
@@ -620,6 +674,50 @@ export async function createFoundry(
     await closeExecutor();
   }
 
+  async function ensureReapedOrphans(resolved: ResolvedIsolatedConfig): Promise<void> {
+    if (reapedOrphans) return;
+    reapedOrphans = true;
+    const reapStarted = Date.now();
+    emitExecutorEvent({
+      type: "executor.step.started",
+      executorID: resolved.instanceID,
+      step: "reap",
+    });
+    try {
+      const reap =
+        internals.__reapOrphans ??
+        ((config: ResolvedIsolatedConfig) =>
+          reapOrphans(
+            createContainerRunner(config.command, REAP_COMMAND_TIMEOUT_MS),
+            process.pid,
+            ORPHAN_AGE_MS,
+            {
+              commandTimeoutMs: REAP_COMMAND_TIMEOUT_MS,
+              workspace: config.workspace,
+            },
+          ));
+      await reap(resolved);
+      emitExecutorEvent({
+        type: "executor.step.completed",
+        executorID: resolved.instanceID,
+        step: "reap",
+        durationMs: Date.now() - reapStarted,
+      });
+    } catch (error) {
+      emitExecutorEvent({
+        type: "executor.step.failed",
+        executorID: resolved.instanceID,
+        step: "reap",
+        durationMs: Date.now() - reapStarted,
+        error: normalizeError(
+          error,
+          "RUNTIME_BOOT_FAILED",
+          "Failed to reap orphaned isolated resources",
+        ),
+      });
+    }
+  }
+
   function ensureExecutor(): Promise<BootedExecutor> {
     if (executorState !== undefined) return Promise.resolve(executorState);
     if (executorPromise === undefined) {
@@ -628,51 +726,8 @@ export async function createFoundry(
         let created: Executor | undefined;
         try {
           if (closed) throw isolatedClosed();
-          if (!reapedOrphans) {
-            reapedOrphans = true;
-            const resolved = isolatedDeps?.resolved;
-            if (resolved !== undefined) {
-              const reapStarted = Date.now();
-              emitExecutorEvent({
-                type: "executor.step.started",
-                executorID: resolved.instanceID,
-                step: "reap",
-              });
-              try {
-                const reap =
-                  internals.__reapOrphans ??
-                  ((config: ResolvedIsolatedConfig) =>
-                    reapOrphans(
-                      createContainerRunner(config.command, REAP_COMMAND_TIMEOUT_MS),
-                      process.pid,
-                      ORPHAN_AGE_MS,
-                      {
-                        commandTimeoutMs: REAP_COMMAND_TIMEOUT_MS,
-                        workspace: config.workspace,
-                      },
-                    ));
-                await reap(resolved);
-                emitExecutorEvent({
-                  type: "executor.step.completed",
-                  executorID: resolved.instanceID,
-                  step: "reap",
-                  durationMs: Date.now() - reapStarted,
-                });
-              } catch (error) {
-                emitExecutorEvent({
-                  type: "executor.step.failed",
-                  executorID: resolved.instanceID,
-                  step: "reap",
-                  durationMs: Date.now() - reapStarted,
-                  error: normalizeError(
-                    error,
-                    "RUNTIME_BOOT_FAILED",
-                    "Failed to reap orphaned isolated resources",
-                  ),
-                });
-              }
-            }
-          }
+          const resolved = isolatedDeps?.resolved;
+          if (resolved !== undefined) await ensureReapedOrphans(resolved);
           if (closed || generation !== executorGeneration) throw isolatedClosed();
           created = createIsolatedExecutor();
           const started = await created.start();
@@ -1216,18 +1271,24 @@ export async function createFoundry(
     let runAttempts = 0;
     let wrapUpUsed = false;
     let repairsUsed = 0;
-    const terminalUsage = (): RunUsage => ({
-      ...runUsage,
-      attempts: runAttempts,
-      durationMs: Date.now() - runStartedAt,
-      ...(wrapUpUsed ? { wrapUp: true } : {}),
-      ...(repairsUsed > 0 ? { repairs: repairsUsed } : {}),
-    });
-    const runBudgetUsage = (): RunUsage => ({
-      ...runUsage,
-      attempts: runAttempts,
-      durationMs: Date.now() - runStartedAt,
-    });
+    const withBrokerEgress = (usage: RunUsage): RunUsage => {
+      const bytes = runBrokerEgress.get(runID);
+      return bytes !== undefined && bytes > 0 ? { ...usage, brokerEgressBytes: bytes } : usage;
+    };
+    const terminalUsage = (): RunUsage =>
+      withBrokerEgress({
+        ...runUsage,
+        attempts: runAttempts,
+        durationMs: Date.now() - runStartedAt,
+        ...(wrapUpUsed ? { wrapUp: true } : {}),
+        ...(repairsUsed > 0 ? { repairs: repairsUsed } : {}),
+      });
+    const runBudgetUsage = (): RunUsage =>
+      withBrokerEgress({
+        ...runUsage,
+        attempts: runAttempts,
+        durationMs: Date.now() - runStartedAt,
+      });
     const tried: ConcreteModel[] = [];
     let system: RunSystemInstruction | undefined;
     if (input.system !== undefined) {
@@ -2082,16 +2143,20 @@ export async function createFoundry(
   ): AsyncIterable<FoundryEvent> {
     const runID = newID("run");
     const context = readSinkContext(input);
-    for await (const event of streamInternal(ref, input, runID)) {
-      sinkDispatcher.emit({
-        scope: "run",
-        runID,
-        ...(context?.workflowID === undefined ? {} : { workflowID: context.workflowID }),
-        ...(context?.stepID === undefined ? {} : { stepID: context.stepID }),
-        ...(context?.parallelID === undefined ? {} : { parallelID: context.parallelID }),
-        event,
-      });
-      yield event;
+    try {
+      for await (const event of streamInternal(ref, input, runID)) {
+        sinkDispatcher.emit({
+          scope: "run",
+          runID,
+          ...(context?.workflowID === undefined ? {} : { workflowID: context.workflowID }),
+          ...(context?.stepID === undefined ? {} : { stepID: context.stepID }),
+          ...(context?.parallelID === undefined ? {} : { parallelID: context.parallelID }),
+          event,
+        });
+        yield event;
+      }
+    } finally {
+      runBrokerEgress.delete(runID);
     }
   }
 
@@ -2182,10 +2247,14 @@ export async function createFoundry(
             }
           }
           await closeExecutor();
-          return;
+        } else if (host) {
+          await host.close();
         }
-        if (host) await host.close();
+        if (brokerRuntime !== undefined) {
+          await brokerRuntime.close().catch(() => undefined);
+        }
       } finally {
+        runBrokerEgress.clear();
         brokerSessions.clearAll();
         executorListeners.clear();
         await sinkDispatcher.close();
@@ -2195,5 +2264,6 @@ export async function createFoundry(
     [BROKERED_TOOL_NAMES]: brokeredToolNames,
     [BROKERED_TOOL_LOOKUP]: (name: string) =>
       resolvedPlugins.brokeredTools.find((tool) => tool.name === name),
+    [BROKER_TOOL_INVOKER]: invokeSidecarTool,
   } as Foundry;
 }
