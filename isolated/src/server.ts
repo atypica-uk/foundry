@@ -16,6 +16,7 @@ import {
   performServerHandshake,
 } from "./handshake.js";
 import { proxyConfigFromEnvironment, startProxy, type RunningProxy } from "./proxy.js";
+import { runBrokerSidecar } from "./broker/sidecar.js";
 
 /** The loopback port the agent server binds inside the container. */
 export const AGENT_SERVER_PORT = 4096;
@@ -412,10 +413,20 @@ async function runProxy(env: ServerEnvironment): Promise<void> {
   await new Promise<never>(() => undefined);
 }
 
+async function runBroker(env: ServerEnvironment): Promise<void> {
+  return runBrokerSidecar({
+    socketDir: env.FOUNDRY_BROKER_SOCKET_DIR || undefined,
+    manifestPath: env.FOUNDRY_BROKER_MANIFEST || undefined,
+    tokenFile: env.FOUNDRY_BROKER_TOKEN_FILE || undefined,
+    modulesDir: env.FOUNDRY_BROKER_MODULES_DIR || undefined,
+  });
+}
+
 /** Runs the container entrypoint, switching on `FOUNDRY_ROLE` (`agent` by default). */
 export async function main(env: ServerEnvironment = process.env): Promise<void> {
   const role = env.FOUNDRY_ROLE ?? "agent";
   if (role === "proxy") return runProxy(env);
+  if (role === "broker") return runBroker(env);
   if (role !== "agent") throw new Error(`Unknown FOUNDRY_ROLE: ${role}`);
   return runAgent(env);
 }
