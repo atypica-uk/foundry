@@ -23,7 +23,9 @@ L ≈ needs its own spec first.
 
 ## Next
 
-Nothing specced — pick the next item from `Later`.
+| ID | Item | Closes / source | Depends on | Size |
+|----|------|-----------------|------------|------|
+| F19 | Enforce brokered-tool `egress` and host resource isolation with a broker sidecar instead of arbitrary host handlers; v1 declares egress but the handler is trusted host code. | [Broker sidecar design](superpowers/specs/2026-12-16-broker-sidecar-design.md); [plugin contract §7.4/§10.3](superpowers/specs/2026-12-07-plugin-contract-design.md); [#128](https://github.com/atypica-uk/foundry/issues/128) | F16 | L |
 
 ## Later
 
@@ -40,7 +42,6 @@ Nothing specced — pick the next item from `Later`.
 | R2 | Release Please PRs are created with `GITHUB_TOKEN`, so they do not trigger CI. Use a GitHub App/PAT token for the action or accept the publish job's checks as the gate. | GitHub App support is wired in `release.yml`; add the `RELEASE_APP_ID` / `RELEASE_APP_PRIVATE_KEY` secrets. | — | S |
 | R3 | Re-evaluate the Node ≥ 26.4 floor when `@opencode/sdk` stops pulling `@opentui/core`; Foundry's own code still runs on Node 24. | FUP-23 / PR #116 | — | S |
 | R4 | Remove the Release workflow fallback once release-please fixes tagging for single-package Node repos with `include-component-in-tag: false` ([issue #1205](https://github.com/googleapis/release-please-action/issues/1205)). | PR #124 | — | S |
-| F19 | Enforce brokered-tool `egress` and host resource isolation with a broker sidecar instead of arbitrary host handlers; v1 declares egress but the handler is trusted host code. | [Plugin contract §7.4/§10.3](superpowers/specs/2026-12-07-plugin-contract-design.md); [#128](https://github.com/atypica-uk/foundry/issues/128) | F16 | L |
 | S8 | Add an exec-based socket transport for isolated mode when the daemon cannot share the IPC directory (remote `DOCKER_HOST`, VM-backed runtimes, sibling DinD without a shared volume). The shared `runtime.ipcRoot` interim shipped in 0.2.7. | [S6 spec](superpowers/specs/2026-12-12-isolated-transport-topologies.md); [#131](https://github.com/atypica-uk/foundry/issues/131) | — | M |
 
 ## Before going public
