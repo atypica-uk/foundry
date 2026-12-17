@@ -119,6 +119,7 @@ export {
   type RetryConfig,
 } from "./runtime/resilience";
 export type {
+  CostSource,
   FoundryEvent,
   RawEvent,
   RunInput,

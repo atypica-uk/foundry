@@ -79,6 +79,7 @@
 - [BrokerMode](type-aliases/BrokerMode.md)
 - [BudgetDimension](type-aliases/BudgetDimension.md)
 - [ConcreteModel](type-aliases/ConcreteModel.md)
+- [CostSource](type-aliases/CostSource.md)
 - [CredentialSource](type-aliases/CredentialSource.md)
 - [ExecutorEvent](type-aliases/ExecutorEvent.md)
 - [ExecutorStep](type-aliases/ExecutorStep.md)

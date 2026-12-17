@@ -1,6 +1,6 @@
 import type { ConcreteModel } from "../descriptors/model";
 import type { Json } from "../types";
-import type { RawEvent, RunUsage } from "./events";
+import type { CostSource, RawEvent, RunUsage } from "./events";
 
 /** The cumulative cost and token usage for one session. */
 /** A session's cumulative usage, as returned by the host. */
@@ -31,6 +31,7 @@ interface UsageValues {
   reasoning: number;
   cacheRead: number;
   cacheWrite: number;
+  costSource?: CostSource;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -96,6 +97,22 @@ function zeroValues(): UsageValues {
   return { cost: 0, input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
 }
 
+const COST_SOURCE_RANK: Record<CostSource, number> = {
+  reported: 0,
+  estimated: 1,
+  unreported: 2,
+};
+
+/** Folds two cost sources, keeping the least trustworthy one present. */
+export function foldCostSource(
+  left?: CostSource,
+  right?: CostSource,
+): CostSource | undefined {
+  if (left === undefined) return right;
+  if (right === undefined) return left;
+  return COST_SOURCE_RANK[left] >= COST_SOURCE_RANK[right] ? left : right;
+}
+
 function sessionToValues(usage: SessionUsage): UsageValues {
   return {
     cost: usage.cost,
@@ -115,11 +132,12 @@ function subtractValues(latest: UsageValues, baseline: UsageValues): UsageValues
     reasoning: Math.max(0, latest.reasoning - baseline.reasoning),
     cacheRead: Math.max(0, latest.cacheRead - baseline.cacheRead),
     cacheWrite: Math.max(0, latest.cacheWrite - baseline.cacheWrite),
+    costSource: latest.costSource,
   };
 }
 
 function maxValues(left: UsageValues, right: UsageValues): UsageValues {
-  return {
+  const result: UsageValues = {
     cost: Math.max(left.cost, right.cost),
     input: Math.max(left.input, right.input),
     output: Math.max(left.output, right.output),
@@ -127,6 +145,9 @@ function maxValues(left: UsageValues, right: UsageValues): UsageValues {
     cacheRead: Math.max(left.cacheRead, right.cacheRead),
     cacheWrite: Math.max(left.cacheWrite, right.cacheWrite),
   };
+  const costSource = foldCostSource(left.costSource, right.costSource);
+  if (costSource !== undefined) result.costSource = costSource;
+  return result;
 }
 
 function addToolCounts(
@@ -210,8 +231,9 @@ export function emptyRunUsage(): RunUsage {
  * Adds two usage records.
  *
  * Token, cost, turn, attempt and tool-count fields are summed, `reported` is
- * OR-combined, and the later model wins. `durationMs` is ignored so the caller
- * can set it once. `totalTokens` is recomputed from the summed components.
+ * OR-combined, `costSource` is folded keeping the least trustworthy source, and
+ * the later model wins. `durationMs` is ignored so the caller can set it once.
+ * `totalTokens` is recomputed from the summed components.
  */
 export function addRunUsage(total: RunUsage, delta: RunUsage): RunUsage {
   const result: RunUsage = {
@@ -226,6 +248,8 @@ export function addRunUsage(total: RunUsage, delta: RunUsage): RunUsage {
     reported: Boolean(total.reported) || Boolean(delta.reported),
   };
   if (total.wrapUp || delta.wrapUp) result.wrapUp = true;
+  const costSource = foldCostSource(total.costSource, delta.costSource);
+  if (costSource !== undefined) result.costSource = costSource;
   const repairs = (total.repairs ?? 0) + (delta.repairs ?? 0);
   if (repairs > 0) result.repairs = repairs;
   result.totalTokens = totalTokensOf(result);
@@ -256,6 +280,7 @@ export function usageToJson(usage: RunUsage): Json {
   if (usage.cacheReadTokens !== undefined) result.cacheReadTokens = usage.cacheReadTokens;
   if (usage.cacheWriteTokens !== undefined) result.cacheWriteTokens = usage.cacheWriteTokens;
   if (usage.turns !== undefined) result.turns = usage.turns;
+  if (usage.costSource !== undefined) result.costSource = usage.costSource;
   if (usage.durationMs !== undefined) result.durationMs = usage.durationMs;
   if (usage.attempts !== undefined) result.attempts = usage.attempts;
   if (usage.brokerEgressBytes !== undefined && usage.brokerEgressBytes > 0) {
@@ -417,6 +442,14 @@ export class AttemptUsageTracker {
   }
 
   private toRunUsage(values: UsageValues): RunUsage {
+    const hasTokens =
+      values.input + values.output + values.reasoning + values.cacheRead + values.cacheWrite >
+      0;
+    const costSource: CostSource | undefined = hasTokens
+      ? values.cost > 0
+        ? "estimated"
+        : "unreported"
+      : values.costSource;
     const result: RunUsage = {
       inputTokens: values.input,
       outputTokens: values.output,
@@ -428,6 +461,7 @@ export class AttemptUsageTracker {
       cost: values.cost,
       turns: this.turns,
       reported: this.cumulativeReported || this.fallbackReported,
+      ...(costSource === undefined ? {} : { costSource }),
     };
     if (this.model !== undefined) result.model = { ...this.model };
     if (this.toolCounts.size > 0) {

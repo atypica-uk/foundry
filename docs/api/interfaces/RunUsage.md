@@ -42,6 +42,14 @@ Request plus response body bytes sent through the broker sidecar egress relay.
 
 ***
 
+### costSource?
+
+> `optional` **costSource?**: [`CostSource`](../type-aliases/CostSource.md)
+
+`"estimated"` catalog/config-derived, `"unreported"` tokens with no price.
+
+***
+
 ### durationMs?
 
 > `optional` **durationMs?**: `number`
