@@ -233,18 +233,6 @@ async function waitForJsonFile<T>(file: string, timeoutMs = 3_000): Promise<T> {
   }
 }
 
-async function waitForFile(file: string, timeoutMs = 3_000): Promise<string> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      return readFileSync(file, "utf8");
-    } catch {
-      if (Date.now() >= deadline) throw new Error(`timed out waiting for ${file}`);
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-  }
-}
-
 async function waitForFileContent(
   file: string,
   expected: string,
@@ -593,7 +581,7 @@ describe("broker sidecar supervisor", () => {
         deadlineMs: 5_000,
       }),
     );
-    await waitForFile(blockFile);
+    await waitForJsonFile<{ worker: number; child: number }>(blockFile);
     host.send(
       callFrame({
         id: "call_queued",
@@ -667,11 +655,10 @@ describe("broker sidecar supervisor", () => {
         deadlineMs: 5_000,
       }),
     );
-    expect(await waitForFile(signalFile)).toBe("started");
+    expect(await waitForFileContent(signalFile, "started")).toBe("started");
     host.send({ type: "cancel", id: "call_signal" });
     expect(await host.frames.next()).toEqual({ type: "cancelled", id: "call_signal" });
-    await waitForFile(signalFile);
-    expect(readFileSync(signalFile, "utf8")).toBe("aborted");
+    expect(await waitForFileContent(signalFile, "aborted")).toBe("aborted");
 
     if (existsSync("/proc/self")) {
       const detachedFile = path.join(host.root, "detached.json");
@@ -746,7 +733,7 @@ describe("broker sidecar supervisor", () => {
         deadlineMs: 5_000,
       }),
     );
-    expect(await waitForFile(signalFile)).toBe("started");
+    expect(await waitForFileContent(signalFile, "started")).toBe("started");
     let pids: { worker: number; child: number } | undefined;
     if (existsSync("/proc/self")) {
       const detachedFile = path.join(host.root, "detached-channel-loss.json");
@@ -823,7 +810,7 @@ describe("broker sidecar supervisor", () => {
         deadlineMs: 5_000,
       }),
     );
-    expect(await waitForFile(signalFile)).toBe("started");
+    expect(await waitForFileContent(signalFile, "started")).toBe("started");
     activeHost.send({ type: "not-a-frame" });
     await expect(activeHost.frames.next()).rejects.toThrow(/closed/);
     expect(await waitForFileContent(signalFile, "aborted")).toBe("aborted");
@@ -846,7 +833,7 @@ describe("broker sidecar supervisor", () => {
         deadlineMs: 5_000,
       }),
     );
-    expect(await waitForFile(signalFile)).toBe("started");
+    expect(await waitForFileContent(signalFile, "started")).toBe("started");
     host.send(
       callFrame({
         id: "call_duplicate",

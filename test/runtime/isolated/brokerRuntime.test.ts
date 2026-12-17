@@ -289,19 +289,16 @@ function invocation(
   return { request, progress, egress, controller };
 }
 
-function waitForFile(file: string, timeoutMs = 3_000): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const deadline = Date.now() + timeoutMs;
-    const tick = () => {
-      try {
-        resolve(readFileSync(file, "utf8"));
-      } catch {
-        if (Date.now() >= deadline) reject(new Error(`timed out waiting for ${file}`));
-        else setTimeout(tick, 10);
-      }
-    };
-    tick();
-  });
+async function waitForJsonFile<T>(file: string, timeoutMs = 3_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      return JSON.parse(readFileSync(file, "utf8")) as T;
+    } catch {
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for JSON in ${file}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
 }
 
 async function isAlive(pid: number): Promise<boolean> {
@@ -765,10 +762,7 @@ export async function run(input) {
     await expect(runtime.runtime.invokeSidecarTool(timeoutInvocation.request)).rejects.toThrow(
       /timed out/,
     );
-    const timeoutPids = JSON.parse(readFileSync(pidFile, "utf8")) as {
-      worker: number;
-      child: number;
-    };
+    const timeoutPids = await waitForJsonFile<{ worker: number; child: number }>(pidFile);
     await waitForDead(timeoutPids.worker);
     await waitForDead(timeoutPids.child);
 
@@ -779,13 +773,9 @@ export async function run(input) {
       callID: "call_abort",
     });
     const pending = runtime.runtime.invokeSidecarTool(abortInvocation.request);
-    await waitForFile(abortFile);
+    const abortPids = await waitForJsonFile<{ worker: number; child: number }>(abortFile);
     abortInvocation.controller.abort();
     await expect(pending).rejects.toThrow(/cancelled/);
-    const abortPids = JSON.parse(readFileSync(abortFile, "utf8")) as {
-      worker: number;
-      child: number;
-    };
     await waitForDead(abortPids.worker);
     await waitForDead(abortPids.child);
   });
