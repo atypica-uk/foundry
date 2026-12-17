@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { selectPackResult } from "./pack-smoke-result.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -273,15 +274,7 @@ try {
       { cwd: root, encoding: "utf8" },
     ),
   );
-  // npm 11 returns an array; npm 12 returns an object keyed by package name.
-  const packedEntries = Array.isArray(packed)
-    ? packed
-    : packed !== null && typeof packed === "object"
-      ? Object.values(packed)
-      : [];
-  const packResult = packedEntries.find(
-    (entry) => typeof entry?.filename === "string" && Array.isArray(entry.files),
-  );
+  const packResult = selectPackResult(packed);
   if (packResult === undefined) throw new Error("npm pack produced no tarball");
 
   const tarball = packResult.filename;
