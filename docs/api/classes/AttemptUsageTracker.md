@@ -49,6 +49,24 @@ Records a raw session event; callers must already have filtered by session.
 
 ***
 
+### previewReconcile()
+
+> **previewReconcile**(`final`): [`RunUsage`](../interfaces/RunUsage.md)
+
+Returns the final reconciled usage without changing the tracker state.
+
+#### Parameters
+
+##### final
+
+[`SessionUsage`](../interfaces/SessionUsage.md) \| `undefined`
+
+#### Returns
+
+[`RunUsage`](../interfaces/RunUsage.md)
+
+***
+
 ### reconcile()
 
 > **reconcile**(`final`): [`RunUsage`](../interfaces/RunUsage.md)

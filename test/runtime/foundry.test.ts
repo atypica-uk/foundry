@@ -2395,6 +2395,61 @@ describe("budgets and usage", () => {
     expect(terminal.result.usage?.costSource).toBeUndefined();
   });
 
+  it("emits run.usage.unpriced when only final reconciliation reports unpriced tokens", async () => {
+    let gets = 0;
+    const { host } = fakeHost({
+      script: [
+        { event: stepStarted("ses_1", "vertex", "mystery") },
+        { event: deltaEvent("ses_1", "ok") },
+      ],
+      usage: () => {
+        gets += 1;
+        return sessionUsage(gets === 1 ? 0 : 100);
+      },
+    });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+    const unpriced = events.filter((event) => event.type === "run.usage.unpriced");
+    expect(unpriced).toHaveLength(1);
+    expect(unpriced[0]?.models).toEqual([{ providerID: "vertex", modelID: "mystery" }]);
+    const terminal = events.at(-1);
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.usage).toMatchObject({
+      totalTokens: 100,
+      cost: 0,
+      costSource: "unreported",
+    });
+  });
+
+  it("does not warn for live zero-cost tokens when final reconciliation supplies a cost", async () => {
+    let gets = 0;
+    const { host } = fakeHost({
+      script: [
+        { event: stepStarted("ses_1", "vertex", "mystery") },
+        { event: usageEvent("ses_1", 100) },
+        { event: deltaEvent("ses_1", "ok") },
+      ],
+      usage: () => {
+        gets += 1;
+        return { ...sessionUsage(gets === 1 ? 0 : 100), cost: gets === 1 ? 0 : 0.25 };
+      },
+    });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+    expect(events.some((event) => event.type === "run.usage.unpriced")).toBe(false);
+    const terminal = events.at(-1);
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.usage).toMatchObject({
+      totalTokens: 100,
+      cost: 0.25,
+      costSource: "estimated",
+    });
+  });
+
   it("emits run.usage.unpriced for both an original prompt and its unpriced repair", async () => {
     const behaviors: Record<string, FakeBehavior> = {
       ses_1: {

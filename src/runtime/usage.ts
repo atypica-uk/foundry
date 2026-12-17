@@ -371,6 +371,14 @@ export class AttemptUsageTracker {
     return this.toRunUsage(maxValues(this.liveMax, this.fallback));
   }
 
+  /** Returns the final reconciled usage without changing the tracker state. */
+  previewReconcile(final: SessionUsage | undefined): RunUsage {
+    if (final === undefined) return this.snapshot();
+    const usage = this.toRunUsage(this.reconciledValues(final));
+    usage.reported = true;
+    return usage;
+  }
+
   /**
    * Reconciles the attempt with a final cumulative session value, taking the
    * maximum of the final delta, the live snapshot and the fallback sum.
@@ -378,14 +386,17 @@ export class AttemptUsageTracker {
   reconcile(final: SessionUsage | undefined): RunUsage {
     if (final === undefined) return this.snapshot();
 
+    const reconciled = this.reconciledValues(final);
     this.cumulativeReported = true;
-    const baseline = this.baseline ?? final;
     if (this.baseline === undefined) this.baseline = copySessionUsage(final);
-
-    const delta = subtractValues(sessionToValues(final), sessionToValues(baseline));
-    const reconciled = maxValues(maxValues(this.liveMax, this.fallback), delta);
     this.liveMax = maxValues(this.liveMax, reconciled);
     return this.toRunUsage(reconciled);
+  }
+
+  private reconciledValues(final: SessionUsage): UsageValues {
+    const baseline = this.baseline ?? final;
+    const delta = subtractValues(sessionToValues(final), sessionToValues(baseline));
+    return maxValues(maxValues(this.liveMax, this.fallback), delta);
   }
 
   private liveValues(): UsageValues {

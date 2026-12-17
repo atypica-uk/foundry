@@ -1749,6 +1749,17 @@ export async function createFoundry(
           let brokerRegistered = false;
           let instructionsSet = false;
           let promptText = input.prompt;
+          let previousAttemptUsage: RunUsage | undefined;
+          let innerFinalUsage:
+            | SessionUsage
+            | typeof RUN_ABORTED
+            | typeof RUN_DEADLINE
+            | undefined;
+          let hasInnerFinalUsage = false;
+          const finalForTracker = (finalUsage: SessionUsage | undefined) =>
+            familyBaseline !== undefined && baseline !== undefined && finalUsage !== undefined
+              ? addSessionUsage(subtractSessionUsage(finalUsage, familyBaseline), baseline)
+              : finalUsage;
 
           if (brokeredToolNames.length > 0) {
             const declared = new Set(descriptor.tools ?? []);
@@ -1820,7 +1831,7 @@ export async function createFoundry(
                 const maxRepairs =
                   outputSpec === undefined ? 0 : outputRepairCount(outputSpec);
                 for (;;) {
-                  const beforeAttempt = tracker.snapshot();
+                  const beforeAttempt = previousAttemptUsage ?? tracker.snapshot();
                   unpricedModels.clear();
                   for await (const event of runAttempt(
                     runtime,
@@ -1836,7 +1847,19 @@ export async function createFoundry(
                   )) {
                     yield event;
                   }
-                  const afterAttempt = tracker.snapshot();
+                  const finalUsage = await raceRunStop(
+                    finalSessionUsage(runtime, sessionID),
+                    input.signal,
+                    runDeadline,
+                  );
+                  innerFinalUsage = finalUsage;
+                  hasInnerFinalUsage = true;
+                  const afterAttempt = tracker.previewReconcile(
+                    finalUsage === RUN_ABORTED || finalUsage === RUN_DEADLINE
+                      ? undefined
+                      : finalForTracker(finalUsage),
+                  );
+                  previousAttemptUsage = afterAttempt;
                   const attemptTokens =
                     afterAttempt.inputTokens -
                     beforeAttempt.inputTokens +
@@ -1854,6 +1877,7 @@ export async function createFoundry(
                       models: [...unpricedModels.values()],
                     };
                   }
+                  if (finalUsage === RUN_ABORTED || finalUsage === RUN_DEADLINE) break;
 
                   if (
                     state.status === "wrapUp" &&
@@ -1933,11 +1957,9 @@ export async function createFoundry(
             }
           }
 
-          const finalUsage = await raceRunStop(
-            finalSessionUsage(runtime, sessionID),
-            input.signal,
-            runDeadline,
-          );
+          const finalUsage = hasInnerFinalUsage
+            ? innerFinalUsage
+            : await raceRunStop(finalSessionUsage(runtime, sessionID), input.signal, runDeadline);
           if (finalUsage === RUN_DEADLINE) {
             runUsage = addRunUsage(runUsage, tracker.reconcile(undefined));
             if (budgetState !== undefined) {
@@ -1951,16 +1973,7 @@ export async function createFoundry(
           } else if (finalUsage === RUN_ABORTED) {
             runUsage = addRunUsage(runUsage, tracker.reconcile(undefined));
           } else {
-            const finalForTracker =
-              familyBaseline !== undefined &&
-              baseline !== undefined &&
-              finalUsage !== undefined
-                ? addSessionUsage(
-                    subtractSessionUsage(finalUsage, familyBaseline),
-                    baseline,
-                  )
-                : finalUsage;
-            runUsage = addRunUsage(runUsage, tracker.reconcile(finalForTracker));
+            runUsage = addRunUsage(runUsage, tracker.reconcile(finalForTracker(finalUsage)));
           }
           if (
             budgetState !== undefined &&
