@@ -90,6 +90,14 @@ log and `/health`. Assay bumps the plugin.
 and propagates to `WorkflowEvent` through the orchestration adapter, so CI can
 see it mid-run; the terminal `RunUsage.costSource` also carries `"unreported"`.
 
+**Per attempt, not per run.** The event is emitted when an attempt ends with
+tokens and `costSource: "unreported"`, naming the models that attempt used. A
+run that retries, falls back, repairs or wraps up emits one event per such
+attempt, because per-attempt cost is what the tracker actually measures and a
+run-scoped name would need run-scoped provenance the tracker does not keep. A
+run-level dedupe of factually-correct per-attempt events is a follow-up
+(`docs/roadmap.md` F32).
+
 ## Approaches considered
 
 **A. Plugin-emitted pricing + honest unknown (chosen).** The Vertex plugin
