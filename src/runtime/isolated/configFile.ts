@@ -198,7 +198,13 @@ export function generateOpenCodeConfig(
       route.canonical === undefined ? undefined : normalizeCanonicalProviderID(route.canonical);
     const vertex = isVertexRoute(providerID, route) ? vertexLocation(route) : undefined;
     const modelBaseURLs = new Map<string, string>();
-    const providerModels = manifest.models[providerID] ?? [];
+    const providerModels = [...(manifest.models[providerID] ?? [])];
+    for (const metadata of Object.values(route.models ?? {})) {
+      if (metadata.pricing === undefined) continue;
+      for (const modelID of [metadata.id, ...(metadata.aliases ?? [])]) {
+        if (!providerModels.includes(modelID)) providerModels.push(modelID);
+      }
+    }
     if (vertex !== undefined) {
       for (const modelID of providerModels) {
         const prefix = vertexModelPrefix(route, modelID, vertex);
