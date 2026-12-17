@@ -406,6 +406,7 @@ function aggregateUsage(usage: RunUsage, workflowStart: number): RunUsage {
     turns: usage.turns,
     attempts: usage.attempts,
     reported: usage.reported,
+    ...(usage.costSource === undefined ? {} : { costSource: usage.costSource }),
     durationMs: Date.now() - workflowStart,
   };
   if (usage.tools !== undefined) result.tools = usage.tools;

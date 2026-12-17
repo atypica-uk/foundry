@@ -2324,6 +2324,38 @@ describe("streamWorkflow budgets and usage", () => {
     expect(result.usage?.model).toBeUndefined();
   });
 
+  it("carries costSource into workflow usage", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [step("a", "agent-a", "one")],
+    });
+    const { foundry } = fakeFoundry({
+      "agent-a": completedWithUsage(
+        "A",
+        usageWith(100, 0, { cost: 0, costSource: "unreported" }),
+      ),
+    });
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(result.usage?.costSource).toBe("unreported");
+  });
+
+  it("omits costSource from workflow usage when no step reports one", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [step("a", "agent-a", "one")],
+    });
+    const { foundry } = fakeFoundry({
+      "agent-a": completedWithUsage("A", usageWith(100, 0)),
+    });
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(result.usage).toBeDefined();
+    expect(Object.hasOwn(result.usage as RunUsage, "costSource")).toBe(false);
+  });
+
   it("ORs reported across mixed true and false steps", async () => {
     for (const reports of [[true, false], [false, true]] as const) {
       const workflow = defineWorkflow({
