@@ -274,7 +274,11 @@ try {
     ),
   );
   // npm 11 returns an array; npm 12 returns an object keyed by package name.
-  const packedEntries = Array.isArray(packed) ? packed : Object.values(packed);
+  const packedEntries = Array.isArray(packed)
+    ? packed
+    : packed !== null && typeof packed === "object"
+      ? Object.values(packed)
+      : [];
   const packResult = packedEntries.find(
     (entry) => typeof entry?.filename === "string" && Array.isArray(entry.files),
   );
