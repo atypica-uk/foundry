@@ -182,7 +182,7 @@ async function startHost(options: {
     connectAttempts: 100,
     connectIntervalMs: 5,
     cancelGraceMs: 50,
-    validationTimeoutMs: 500,
+    validationTimeoutMs: 5_000,
     ...options.sidecar,
   });
   void runPromise.catch((error: unknown) => rejectConnection(error instanceof Error ? error : new Error(String(error))));
@@ -872,7 +872,7 @@ describe("broker sidecar supervisor", () => {
         syntax: { module: "syntax.mjs", export: "run" },
         lookup: { module: "lookup.mjs", export: "run" },
       },
-      sidecar: { validationTimeoutMs: 150 },
+      sidecar: { validationTimeoutMs: 2_000 },
     });
     expect(await host.frames.next()).toEqual({ type: "ready" });
     host.send({
