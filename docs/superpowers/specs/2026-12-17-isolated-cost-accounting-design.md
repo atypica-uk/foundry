@@ -61,11 +61,13 @@ Two secondary facts, both verified against `@opencode/core` 2.5.x:
 
 ## Decisions (builder-check round)
 
-**`costSource` is provenance, not arithmetic.** `"reported"` means the upstream
-supplied `usage.cost`. `"estimated"` means a price came from the catalog or
-declared config and OpenCode computed the number; Foundry does not recompute
-cost itself. This keeps `"estimated"` a real, cheap state on this stack rather
-than dead code.
+**`costSource` is provenance, not arithmetic.** `"estimated"` means a price came
+from the catalog or declared config and OpenCode computed the number; Foundry
+does not recompute cost itself. `"reported"` was planned as "the upstream
+supplied `usage.cost`", but OpenCode's `session.usage.updated` and step events
+carry no provenance field, so Foundry cannot observe it cheaply. This release
+emits `"estimated"` and `"unreported"` only and records `"reported"` as a
+follow-up (`docs/roadmap.md` C2).
 
 **Runtime detection trusts a non-zero cumulative.** If a token-using attempt
 reports a non-zero cost, it is priced regardless of whether the generated
@@ -131,7 +133,8 @@ bumps it.
 costSource?: "reported" | "estimated" | "unreported";
 ```
 
-- `"reported"` — the upstream supplied `usage.cost` for the attempt.
+- `"reported"` — the upstream supplied `usage.cost` for the attempt. Reserved;
+  not emitted in this release (roadmap C2).
 - `"estimated"` — a price came from the catalog or declared config and
   OpenCode computed the number.
 - `"unreported"` — tokens were used and the cost was zero; `cost` is `0` and
@@ -179,16 +182,17 @@ usage), the predicate is unchanged.
 
 ### Startup version logging
 
-`opencodeVersion` is written into the image at build time (a baked file beside
-the curated config) and returned additively from the container's control
-`/health` as `{ ok, opencodeVersion }`. Readiness semantics are unchanged; an
-image without the field is treated as unknown, not failed.
+`opencodeVersion` is written into the image at build time (`/opt/foundry/version.json`)
+and returned additively from the container's control `/health` as
+`{ ok, opencodeVersion }`. Readiness semantics are unchanged; an image without
+the field is treated as unknown, not failed.
 
-The host emits one `boot` line containing `opencodeVersion` and the image
-digest. The digest is `RepoDigests[0]` captured from the `image inspect` that
-`ensureImage` already runs; the dev image has no `RepoDigests`, in which case the
-line reports `unpinned: <tag>` rather than omitting the field, because a silent
-missing digest is the blind spot this goal exists to close.
+The host emits one `executor.version` event after readiness with the image
+digest and version, on the existing `ExecutorEvent` boot stream. The digest is
+`RepoDigests[0]` captured from the `image inspect` that `ensureImage` already
+runs; the dev image has no `RepoDigests`, in which case the event reports
+`unpinned: <tag>` rather than omitting the field, because a silent missing digest
+is the blind spot this goal exists to close.
 
 ## Security
 
@@ -220,8 +224,11 @@ the image tag. See threat model T21.
 ## Follow-ups
 
 - Catalog pinning and `google-vertex-anthropic`: decide whether Foundry tracks
-  a catalog that has that provider, or documents its absence. Recorded in
-  `docs/roadmap.md`.
+  a catalog that has that provider, or documents its absence. `docs/roadmap.md` C1.
+- `costSource: "reported"`: needs a per-step upstream-price signal the OpenCode
+  event schema does not expose. `docs/roadmap.md` C2.
+- Lazy `"fail"` check on the fallback path (the selected-model check lands first).
+  `docs/roadmap.md` C3.
 - Assay: render `costSource: "unreported"` as unknown and surface the warning;
   optionally set `onUnknownCost: "fail"` in CI.
 
