@@ -13,3 +13,4 @@
 - [ ] Public API additions/changes have JSDoc
 - [ ] Affected `docs/guide/` pages updated
 - [ ] Deferred findings fixed, or persisted with the location named (roadmap / area follow-ups / issue) — see `AGENTS.md`
+- [ ] Independent review completed and an explicit verdict recorded on the PR (review/comment) — see `AGENTS.md`

@@ -7,7 +7,8 @@ this file holds the rules that are easy to lose.
 
 ## Work in small, reviewable chunks
 
-PRs are reviewed by a human. A multi-thousand-line PR is not reviewable
+PRs get independent review before merge, from the human maintainer or another
+agent/session as defined below. A multi-thousand-line PR is not reviewable
 regardless of how correct it is. Break work into logical chunks so each PR can
 be reviewed on its own.
 
@@ -24,6 +25,27 @@ be reviewed on its own.
   (see below) or in the plan, not silently dropped.
 - Don't split into meaningless fragments — a chunk should leave the repository
   in a coherent, passing state.
+
+## Independent review before merge
+
+Every PR gets an independent review pass before merge, including small
+test-only or docs-only fixes. CI is verification, not review.
+
+- Independent means a reviewer who did not author the change, evaluates the PR
+  diff and its checks fresh against the repository rules, and does not merely
+  repeat the author's summary. The reviewer may be the human maintainer or a
+  separate agent/session; the implementing session may request the review but
+  must not approve its own PR. For a tiny fix, a lightweight focused pass over
+  the diff and checks is enough.
+- Reviewers must verify both the code and the PR's claimed checks, and record an
+  explicit verdict on the PR (a review or comment naming the reviewer):
+  `approve` or `request changes`.
+- Address blocking findings, then request a fresh re-review of the fixes. Merge
+  only after an explicit `approve` verdict covers the final diff.
+- Give each finding a disposition per "Never lose deferred work": fixed, or—
+  only for genuinely out-of-scope gaps—persisted in a tracked file with its
+  location. Do not silently discard non-blocking findings or defer defects
+  introduced by the PR.
 
 ## Never lose deferred work
 
@@ -80,8 +102,10 @@ mise run pack-smoke      # if packaging or the public API changed
 mise run docs-check      # if the public API or docs changed
 ```
 
-Plus: public API changes carry JSDoc, affected guides are updated, and any
-deferred item is persisted as above.
+Plus: public API changes carry JSDoc, affected guides are updated, any deferred
+item is persisted as above, and the PR has an independent review pass with an
+explicit reviewer verdict recorded on the PR as described under "Independent
+review before merge".
 
 ## Code conventions
 
