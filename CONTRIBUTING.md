@@ -57,6 +57,7 @@ A change is ready to merge when:
 - [ ] Affected `docs/guide/` pages are updated.
 - [ ] `docs/roadmap.md` updated if the work starts, finishes, or defers an item.
 - [ ] Deferred findings are persisted in the roadmap, an area follow-up file, or an issue (see `AGENTS.md`).
+- [ ] Independent review completed and an explicit `approve` verdict recorded on the PR (see `AGENTS.md`).
 
 ## Comment rule
 
@@ -68,6 +69,9 @@ symbols (the API reference is generated from it).
 - Keep PRs small and focused on a single logical change that can be reviewed and
   merged on its own. For large work, break it into phases and land one phase per
   PR; prefer iterative delivery over a single big-bang PR. See `AGENTS.md`.
+- Every PR, including tiny test-only or docs-only fixes, needs an independent
+  reviewer verdict before merge; CI is verification, not review. Address
+  findings and request a fresh re-review of fixes (see `AGENTS.md`).
 - PRs are **squash-merged** into `main`.
 - Use the PR template checklist and fill in the summary.
 
