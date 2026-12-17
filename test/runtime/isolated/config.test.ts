@@ -22,6 +22,7 @@ import {
   type IsolatedRuntimeOptions,
 } from "../../../src/runtime/isolated/config";
 import { buildManifest } from "../../../src/runtime/isolated/manifest";
+import { declaredPriceModels } from "../../../src/runtime/isolated/configFile";
 import type {
   CredentialSource,
   ModelMetadata,
@@ -955,6 +956,156 @@ describe("resolveIsolatedConfig", () => {
         runtime: { mode: "isolated", workspace: path.join(root, "missing") },
       }),
     ).rejects.toMatchObject({ code: "INVALID_DESCRIPTOR" });
+
+    await expect(
+      createFoundry({
+        modelPolicy: singleProviderPolicy("anthropic"),
+        agents,
+        runtime: {
+          mode: "isolated",
+          workspace: path.join(root, "missing"),
+          pricing: { onUnknownCost: "nope" } as never,
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining("onUnknownCost"),
+    });
+  });
+
+  it("defaults onUnknownCost to warn and accepts fail", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+
+    const resolved = resolveIsolatedConfig(
+      options(),
+      singleProviderPolicy("anthropic"),
+      agents,
+    );
+    expect(resolved.pricing.onUnknownCost).toBe("warn");
+
+    const failing = resolveIsolatedConfig(
+      options({ pricing: { onUnknownCost: "fail" } }),
+      singleProviderPolicy("anthropic"),
+      agents,
+    );
+    expect(failing.pricing).toEqual({ onUnknownCost: "fail" });
+  });
+
+  it("rejects an unknown onUnknownCost value", () => {
+    expect(() =>
+      resolveIsolatedConfig(
+        options({ pricing: { onUnknownCost: "nope" } as never }),
+        singleProviderPolicy("anthropic"),
+        agents,
+      ),
+    ).toThrow(/onUnknownCost/);
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          options({ pricing: { onUnknownCost: "nope" } as never }),
+          singleProviderPolicy("anthropic"),
+          agents,
+        ),
+      "INVALID_DESCRIPTOR",
+    );
+  });
+
+  it("rejects malformed or unknown pricing option keys", () => {
+    for (const pricing of [
+      "fail",
+      { onUnknownCost: "fail", extra: true },
+      { onUnknownCost: 1 },
+      { onUnknownCost: null },
+    ]) {
+      expectCode(
+        () =>
+          resolveIsolatedConfig(
+            options({ pricing } as never),
+            singleProviderPolicy("anthropic"),
+            agents,
+          ),
+        "INVALID_DESCRIPTOR",
+      );
+    }
+  });
+
+  it("validates pricing before the workspace and the route loop", () => {
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          {
+            mode: "isolated",
+            workspace: path.join(root, "missing"),
+            pricing: { onUnknownCost: "nope" } as never,
+          },
+          singleProviderPolicy("anthropic"),
+          agents,
+        ),
+      "INVALID_DESCRIPTOR",
+    );
+  });
+
+  it("keeps a canonical-only route out of the declared set", () => {
+    const explicit: ProviderRoute = {
+      providerID: "vertex",
+      baseURL: "https://vertex.test/v1",
+      modelPaths: ["/v1/models/*"],
+      auth: { type: "bearer" },
+      credential: "vertex-key",
+      models: [
+        {
+          id: "claude-sonnet-5-5",
+          aliases: ["sonnet"],
+          contextWindow: 200_000,
+          maxOutputTokens: 8_192,
+          pricing: { input: 3, output: 15 },
+        },
+        { id: "gemini-flash", contextWindow: 128_000, maxOutputTokens: 8_192 },
+      ],
+    };
+    const canonicalOnly: ProviderRoute = {
+      providerID: "vertex-local",
+      baseURL: "https://vertex.test/v1",
+      modelPaths: ["/v1/models/*"],
+      auth: { type: "bearer" },
+      credential: "vertex-key",
+      canonical: "googleVertex",
+      models: [
+        {
+          id: "claude-sonnet-5-5",
+          contextWindow: 200_000,
+          maxOutputTokens: 8_192,
+        },
+      ],
+    };
+    const policy = {
+      tiers: {
+        fast: { providerID: "vertex", modelID: "claude-sonnet-5-5" },
+        balanced: { providerID: "vertex", modelID: "gemini-flash" },
+        powerful: { providerID: "vertex-local", modelID: "claude-sonnet-5-5" },
+      },
+      defaultTier: "balanced" as const,
+    };
+
+    const resolved = resolveIsolatedConfig(
+      options(),
+      policy,
+      agents,
+      [],
+      [explicit, canonicalOnly],
+    );
+    const manifest = buildManifest(policy, agents);
+
+    const set = declaredPriceModels(resolved, manifest);
+    expect(set.has("vertex/claude-sonnet-5-5")).toBe(true);
+    expect(set.has("vertex/gemini-flash")).toBe(false);
+    expect(set.has("vertex-local/claude-sonnet-5-5")).toBe(false);
+
+    const aliasedManifest = buildManifest(
+      { ...policy, tiers: { ...policy.tiers, fast: { providerID: "vertex", modelID: "sonnet" } } },
+      agents,
+    );
+    expect(declaredPriceModels(resolved, aliasedManifest).has("vertex/sonnet")).toBe(true);
   });
 
   it("requires metadata for every used model on a plugin route", () => {

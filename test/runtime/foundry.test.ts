@@ -2630,6 +2630,141 @@ describe("createFoundry capabilities rejection", () => {
   });
 });
 
+describe("createFoundry pricing onUnknownCost", () => {
+  const model = { providerID: "anthropic", modelID: "claude-sonnet-4" };
+  const singleModelPolicy = {
+    tiers: { fast: model, balanced: model, powerful: model },
+    defaultTier: "balanced" as const,
+  };
+
+  function isolatedWith(
+    pricing: { onUnknownCost?: "warn" | "fail" } | undefined,
+    override: Partial<FoundryConfig> = {},
+  ) {
+    return makeFoundry(fakeHost().host, {
+      modelPolicy: singleModelPolicy,
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: { credentials: { anthropic: "test-key" } },
+        ...(pricing === undefined ? {} : { pricing }),
+      },
+      ...override,
+    });
+  }
+
+  it("fails setup before any call when a selected model is unpriced under fail", async () => {
+    const { host, calls, created, removed } = fakeHost();
+    const foundry = await makeFoundry(host, {
+      modelPolicy: singleModelPolicy,
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: { credentials: { anthropic: "test-key" } },
+        pricing: { onUnknownCost: "fail" },
+      },
+    });
+
+    await expect(foundry.run("architect", { prompt: "x" })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining("anthropic/claude-sonnet-4"),
+    });
+    expect(calls).toEqual([]);
+    expect(created).toEqual([]);
+    expect(removed).toEqual([]);
+  });
+
+  it("checks a per-run model override under fail", async () => {
+    const { host, calls } = fakeHost();
+    const foundry = await makeFoundry(host, {
+      modelPolicy: singleModelPolicy,
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: { credentials: { anthropic: "test-key", openai: "test-key" } },
+        pricing: { onUnknownCost: "fail" },
+        modelMetadata: {
+          anthropic: [
+            {
+              id: "claude-sonnet-4",
+              contextWindow: 200_000,
+              maxOutputTokens: 8_192,
+              pricing: { input: 3, output: 15 },
+            },
+          ],
+        },
+      },
+    });
+
+    const result = await foundry.run("architect", { prompt: "x" });
+    expect(result.status).toBe("completed");
+    expect(calls).toContain("prompt");
+
+    calls.length = 0;
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        model: { providerID: "openai", modelID: "gpt-4o" },
+      }),
+    );
+    const error = failedTerminal(events);
+    expect(error.code).toBe("INVALID_DESCRIPTOR");
+    expect(error.message).toContain("openai/gpt-4o");
+    expect(error.message).not.toContain("anthropic/claude-sonnet-4");
+    expect(calls).toEqual([]);
+  });
+
+  it("accepts an aliased model whose route declares its price", async () => {
+    const { host, calls } = fakeHost();
+    const foundry = await makeFoundry(host, {
+      modelPolicy: singleModelPolicy,
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: { credentials: { anthropic: "test-key" } },
+        pricing: { onUnknownCost: "fail" },
+        modelMetadata: {
+          anthropic: [
+            {
+              id: "canonical-sonnet",
+              aliases: ["claude-sonnet-4"],
+              contextWindow: 200_000,
+              maxOutputTokens: 8_192,
+              pricing: { input: 3, output: 15 },
+            },
+          ],
+        },
+      },
+    });
+
+    const result = await foundry.run("architect", { prompt: "x" });
+    expect(result.status).toBe("completed");
+    expect(calls).toContain("prompt");
+  });
+
+  it("keeps warn as the default and runs an unpriced model", async () => {
+    const foundry = await isolatedWith(undefined);
+    const result = await foundry.run("architect", { prompt: "x" });
+    expect(result.status).toBe("completed");
+
+    const explicit = await isolatedWith({ onUnknownCost: "warn" });
+    const warned = await explicit.run("architect", { prompt: "x" });
+    expect(warned.status).toBe("completed");
+  });
+
+  it("does not enforce the policy in embedded or client mode", async () => {
+    const embedded = await makeFoundry(fakeHost().host);
+    const result = await embedded.run("architect", { prompt: "x" });
+    expect(result.status).toBe("completed");
+
+    const client = await makeFoundry(fakeHost().host, {
+      runtime: { mode: "client", baseURL: "http://127.0.0.1:1", pricing: { onUnknownCost: "fail" } } as never,
+    });
+    const clientResult = await client.run("architect", { prompt: "x" });
+    expect(clientResult.status).toBe("completed");
+  });
+});
+
 describe("createFoundry mode", () => {
   it("reports embedded by default", async () => {
     const { host } = fakeHost();

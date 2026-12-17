@@ -69,7 +69,7 @@ import {
   type BrokerRuntimeOptions,
 } from "./isolated/brokerRuntime";
 import { resolveIsolatedConfig, type ResolvedIsolatedConfig } from "./isolated/config";
-import { generateOpenCodeConfig } from "./isolated/configFile";
+import { declaredPriceModels, generateOpenCodeConfig } from "./isolated/configFile";
 import { mapCapabilitySet } from "./isolated/capabilities";
 import {
   createContainerRunner,
@@ -810,6 +810,26 @@ export async function createFoundry(
     }
   }
 
+  function ensureIsolatedDeps(): { resolved: ResolvedIsolatedConfig; manifest: AgentManifest } {
+    const resolved = isolated;
+    if (resolved === undefined) throw isolatedClosed();
+    if (isolatedDeps === undefined) {
+      const manifest = buildManifest(
+        plan.policy,
+        agents,
+        resolvedPlugins.brokeredTools,
+        plan.modelSets,
+        resolved.extraPlugins?.flatMap((plugin) => plugin.tools) ?? [],
+      );
+      isolatedDeps = {
+        resolved,
+        manifest,
+        configContent: generateOpenCodeConfig(resolved, manifest),
+      };
+    }
+    return { resolved, manifest: isolatedDeps.manifest };
+  }
+
   async function ensureHost(): Promise<Host> {
     if (host) return host;
     if (isolatedDeps) {
@@ -1433,6 +1453,27 @@ export async function createFoundry(
       return;
     }
     const requestedDirectory = input.directory ?? process.cwd();
+    if (isolated !== undefined && isolated.pricing.onUnknownCost === "fail") {
+      const { resolved: checked, manifest } = ensureIsolatedDeps();
+      const declared = declaredPriceModels(checked, manifest);
+      const unpriced = models
+        .map((model) => `${model.providerID}/${model.modelID}`)
+        .filter((id) => !declared.has(id));
+      if (unpriced.length > 0) {
+        yield {
+          type: "run.failed",
+          error: new FoundryError({
+            code: "INVALID_DESCRIPTOR",
+            message: `Model(s) without a declared price: ${unpriced.join(
+              ", ",
+            )}; add pricing to the provider route or set runtime.pricing.onUnknownCost to "warn"`,
+            details: { unpriced },
+          }),
+          usage: terminalUsage(),
+        };
+        return;
+      }
+    }
     let directory = requestedDirectory;
     let capabilities: CapabilitySet | undefined;
     if (isolated) {

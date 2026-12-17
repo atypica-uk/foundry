@@ -65,6 +65,7 @@ const resolved: ResolvedIsolatedConfig = {
     openrouter: "sk-or-real-key",
   },
   broker: { mode: "host", memoryMb: 512, cpus: 1, pidsLimit: 256 },
+  pricing: { onUnknownCost: "warn" },
   containerName: "foundry-abc-agent",
   proxyName: "foundry-abc-proxy",
   brokerName: "foundry-abc-broker",

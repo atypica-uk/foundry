@@ -70,10 +70,24 @@ export interface IsolatedRuntimeOptions {
    */
   extraPlugins?: Array<{ path: string; tools?: string[] }>;
   /**
+   * What the isolated runtime does when a run uses a model with no declared
+   * price. `"warn"` (default) reports the cost as unknown and continues;
+   * `"fail"` refuses with `INVALID_DESCRIPTOR` before a provider call.
+   */
+  pricing?: { onUnknownCost?: "warn" | "fail" };
+  /**
    * Brokered-tool execution mode and sidecar resource limits. `mode` defaults
    * to `"sidecar"`; `"host"` is the explicit legacy v1 compatibility mode.
    */
   broker?: BrokerRuntimeOptions;
+}
+
+/** What the isolated runtime does when a run uses a model with no declared price. */
+export type UnknownCostPolicy = "warn" | "fail";
+
+/** The resolved unknown-cost policy for the isolated runtime. */
+export interface ResolvedPricingOptions {
+  onUnknownCost: UnknownCostPolicy;
 }
 
 /** Options for the one-shot capture sandbox used by embedded and client modes. */

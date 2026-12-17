@@ -43,6 +43,9 @@ type RuntimeOptions =
         cpus?: number;             // default 1, 0.25..4
         pidsLimit?: number;        // default 256, 96..1024
       };
+      pricing?: {
+        onUnknownCost?: "warn" | "fail"; // default "warn"
+      };
     };
 
 interface HostCaptureOptions {
@@ -363,6 +366,29 @@ metadata when you want to override it.
 
 Metadata is trusted configuration, not a security boundary. See the
 [threat model](../security/threat-model.md#t21-model-metadata-isolated).
+
+### Unknown-cost policy
+
+A run that uses tokens but reports a zero cost is labelled `costSource:
+"unreported"` and `maxCost` treats that cost as unknown rather than free. By
+default the run continues. Set `runtime.pricing.onUnknownCost` to `"fail"` to
+refuse instead:
+
+```ts
+runtime: {
+  mode: "isolated",
+  pricing: { onUnknownCost: "fail" },
+  // ...
+}
+```
+
+With `"fail"`, `run` rejects and `stream` yields a `run.failed` event when the
+agent's selected model or any per-run `model` override has no declared price.
+The check runs before the first provider call and names each model whose route
+declares no explicit `pricing`. A route that only inherits a `canonical` catalog
+source counts as undeclared, because its price lives in a catalog the host
+cannot see. Unknown keys and values outside `"warn"` and `"fail"` fail with
+`INVALID_DESCRIPTOR`.
 
 ### Brokered tools
 

@@ -40,6 +40,8 @@ export {
   type AgentsConfig,
   type BrokerMode,
   type BrokerRuntimeOptions,
+  type ResolvedPricingOptions,
+  type UnknownCostPolicy,
 } from "./config/config";
 
 export {

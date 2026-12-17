@@ -2341,6 +2341,32 @@ describe("streamWorkflow budgets and usage", () => {
     expect(result.usage?.costSource).toBe("unreported");
   });
 
+  it("treats an unreported step cost as inert for maxCost", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [step("a", "agent-a", "one"), step("b", "agent-b", "two")],
+    });
+    const { foundry } = fakeFoundry({
+      "agent-a": completedWithUsage(
+        "A",
+        usageWith(100, 0, { cost: 0, costSource: "unreported" }),
+      ),
+      "agent-b": completedWithUsage(
+        "B",
+        usageWith(100, 0, { cost: 0, costSource: "unreported" }),
+      ),
+    });
+
+    const result = await runWorkflow(foundry, workflow, {
+      prompt: "go",
+      budget: { maxCost: 0.01 },
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.artifacts).toEqual({ one: "A", two: "B" });
+    expect(result.usage?.costSource).toBe("unreported");
+  });
+
   it("omits costSource from workflow usage when no step reports one", async () => {
     const workflow = defineWorkflow({
       id: "w",

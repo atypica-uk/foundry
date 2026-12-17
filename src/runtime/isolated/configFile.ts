@@ -156,6 +156,30 @@ function metadataLookup(
 }
 
 /**
+ * The models whose route declares explicit pricing, keyed `"providerID/modelID"`.
+ * A `canonical`-only route is absent: its price comes from the catalog, which
+ * this host cannot see.
+ */
+export function declaredPriceModels(
+  resolved: ResolvedIsolatedConfig,
+  manifest: AgentManifest,
+): Set<string> {
+  const declared = new Set<string>();
+  for (const [providerID, route] of Object.entries(resolved.routes)) {
+    if (route.canonical !== undefined) continue;
+    for (const metadata of Object.values(route.models ?? {})) {
+      if (metadata.pricing === undefined) continue;
+      for (const modelID of [metadata.id, ...(metadata.aliases ?? [])]) {
+        if ((manifest.models[providerID] ?? []).includes(modelID)) {
+          declared.add(`${providerID}/${modelID}`);
+        }
+      }
+    }
+  }
+  return declared;
+}
+
+/**
  * Generates the OpenCode configuration content mounted into the agent container.
  *
  * Providers point at the proxy and carry only the proxy token. Real provider
