@@ -42,6 +42,7 @@ L ≈ needs its own spec first.
 | R3 | Re-evaluate the Node ≥ 26.4 floor when `@opencode/sdk` stops pulling `@opentui/core`; Foundry's own code still runs on Node 24. | FUP-23 / PR #116 | — | S |
 | R4 | Remove the Release workflow fallback once release-please fixes tagging for single-package Node repos with `include-component-in-tag: false` ([issue #1205](https://github.com/googleapis/release-please-action/issues/1205)). | PR #124 | — | S |
 | S8 | Add an exec-based socket transport for isolated mode when the daemon cannot share the IPC directory (remote `DOCKER_HOST`, VM-backed runtimes, sibling DinD without a shared volume). The shared `runtime.ipcRoot` interim shipped in 0.2.7. | [S6 spec](superpowers/specs/2026-12-12-isolated-transport-topologies.md); [#131](https://github.com/atypica-uk/foundry/issues/131) | — | M |
+| F32 | `run.usage.unpriced` is emitted per attempt, not once per run, when an attempt ends `unreported`: a retried, wrapped-up or repaired attempt each emit one before their terminal event. A once-per-run event would need run-scoped model and cost provenance instead of per-attempt `runUsage`. | [cost accounting plan](superpowers/plans/2026-12-17-isolated-cost-accounting.md) Task 4 | — | S |
 
 ## Before going public
 
