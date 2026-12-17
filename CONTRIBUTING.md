@@ -65,7 +65,9 @@ symbols (the API reference is generated from it).
 
 ## PR flow
 
-- Keep PRs small and focused on a single change.
+- Keep PRs small and focused on a single logical change that can be reviewed and
+  merged on its own. For large work, break it into phases and land one phase per
+  PR; prefer iterative delivery over a single big-bang PR. See `AGENTS.md`.
 - PRs are **squash-merged** into `main`.
 - Use the PR template checklist and fill in the summary.
 

@@ -5,6 +5,26 @@ workflows on top of the OpenCode SDK. This file is for anyone — human or agent
 changing the repository. `CONTRIBUTING.md` holds the full contribution guide;
 this file holds the rules that are easy to lose.
 
+## Work in small, reviewable chunks
+
+PRs are reviewed by a human. A multi-thousand-line PR is not reviewable
+regardless of how correct it is. Break work into logical chunks so each PR can
+be reviewed on its own.
+
+- A PR covers one logical change and is independently reviewable and mergeable.
+  Don't bundle unrelated refactors, docs or follow-ups into a feature PR.
+- For a big piece of work, split it into phases and land them as separate PRs,
+  one at a time. Prefer an iterative path over one big-bang change: ship the
+  first usable slice, get it reviewed, then build on it.
+- When a spec or plan is large, the plan names the phases and the PR boundaries
+  explicitly. Implement and merge one phase before starting the next unless the
+  user asks for parallel work; do not stack every phase in one PR.
+- If a change is turning out larger than a single review can take, stop and
+  split it rather than pushing ahead. Leave later phases as persisted follow-ups
+  (see below) or in the plan, not silently dropped.
+- Don't split into meaningless fragments — a chunk should leave the repository
+  in a coherent, passing state.
+
 ## Never lose deferred work
 
 Any deferred finding, known limitation, follow-up, or "we should fix this later"
