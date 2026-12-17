@@ -2324,6 +2324,136 @@ describe("streamWorkflow budgets and usage", () => {
     expect(result.usage?.model).toBeUndefined();
   });
 
+  it("forwards run.usage.unpriced through step.event", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [step("a", "agent-a", "one")],
+    });
+    const { foundry } = fakeFoundry({
+      "agent-a": [
+        {
+          type: "run.usage.unpriced",
+          runID: "r",
+          models: [{ providerID: "vertex", modelID: "claude-sonnet-5-5" }],
+        },
+        ...completedWithUsage(
+          "A",
+          usageWith(100, 0, { cost: 0, costSource: "unreported" }),
+        ),
+      ],
+    });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const forwarded = events.find(
+      (event) => event.type === "step.event" && event.event.type === "run.usage.unpriced",
+    );
+    expect(forwarded).toMatchObject({
+      type: "step.event",
+      workflowID: "w",
+      stepID: "a",
+      event: {
+        type: "run.usage.unpriced",
+        runID: "r",
+        models: [{ providerID: "vertex", modelID: "claude-sonnet-5-5" }],
+      },
+    });
+  });
+
+  it("carries costSource into workflow usage", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [step("a", "agent-a", "one")],
+    });
+    const { foundry } = fakeFoundry({
+      "agent-a": completedWithUsage(
+        "A",
+        usageWith(100, 0, { cost: 0, costSource: "unreported" }),
+      ),
+    });
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(result.usage?.costSource).toBe("unreported");
+  });
+
+  it("treats an unreported step cost as inert for maxCost", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [step("a", "agent-a", "one"), step("b", "agent-b", "two")],
+    });
+    const { foundry } = fakeFoundry({
+      "agent-a": completedWithUsage(
+        "A",
+        usageWith(100, 0, { cost: 0, costSource: "unreported" }),
+      ),
+      "agent-b": completedWithUsage(
+        "B",
+        usageWith(100, 0, { cost: 0, costSource: "unreported" }),
+      ),
+    });
+
+    const result = await runWorkflow(foundry, workflow, {
+      prompt: "go",
+      budget: { maxCost: 0.01 },
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.artifacts).toEqual({ one: "A", two: "B" });
+    expect(result.usage).toMatchObject({
+      cost: 0,
+      costSource: "unreported",
+      totalTokens: 200,
+    });
+  });
+
+  it("fails maxCost when a step reports a cost above the limit", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [step("a", "agent-a", "one"), step("b", "agent-b", "two")],
+    });
+    const { foundry, prompts } = fakeFoundry({
+      "agent-a": completedWithUsage(
+        "A",
+        usageWith(100, 0, { cost: 0.02, costSource: "estimated" }),
+      ),
+      "agent-b": completedWithUsage("B", usageWith(100, 0)),
+    });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, {
+      prompt: "go",
+      budget: { maxCost: 0.01 },
+    })) {
+      events.push(event);
+    }
+
+    const stepFailure = events.find((event) => event.type === "step.failed");
+    if (stepFailure?.type !== "step.failed") throw new Error("expected step.failed");
+    expect(stepFailure.error.code).toBe("BUDGET_EXCEEDED");
+    expect(stepFailure.error.details).toMatchObject({ dimension: "maxCost" });
+    expect(prompts["agent-b"]).toBeUndefined();
+    expect(events.at(-1)?.type).toBe("workflow.failed");
+  });
+
+  it("omits costSource from workflow usage when no step reports one", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [step("a", "agent-a", "one")],
+    });
+    const { foundry } = fakeFoundry({
+      "agent-a": completedWithUsage("A", usageWith(100, 0)),
+    });
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(result.usage).toBeDefined();
+    expect(Object.hasOwn(result.usage as RunUsage, "costSource")).toBe(false);
+  });
+
   it("ORs reported across mixed true and false steps", async () => {
     for (const reports of [[true, false], [false, true]] as const) {
       const workflow = defineWorkflow({

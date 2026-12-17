@@ -69,7 +69,11 @@ import {
   type BrokerRuntimeOptions,
 } from "./isolated/brokerRuntime";
 import { resolveIsolatedConfig, type ResolvedIsolatedConfig } from "./isolated/config";
-import { generateOpenCodeConfig } from "./isolated/configFile";
+import {
+  declaredFreeModels,
+  declaredPriceModels,
+  generateOpenCodeConfig,
+} from "./isolated/configFile";
 import { mapCapabilitySet } from "./isolated/capabilities";
 import {
   createContainerRunner,
@@ -563,6 +567,7 @@ export async function createFoundry(
     }
   }
 
+  const declaredFree = isolated === undefined ? undefined : declaredFreeModels(isolated);
   const runBrokerEgress = new Map<string, number>();
   let brokerRuntime: BrokerRuntime | undefined;
   if (
@@ -810,6 +815,26 @@ export async function createFoundry(
     }
   }
 
+  function ensureIsolatedDeps(): { resolved: ResolvedIsolatedConfig; manifest: AgentManifest } {
+    const resolved = isolated;
+    if (resolved === undefined) throw isolatedClosed();
+    if (isolatedDeps === undefined) {
+      const manifest = buildManifest(
+        plan.policy,
+        agents,
+        resolvedPlugins.brokeredTools,
+        plan.modelSets,
+        resolved.extraPlugins?.flatMap((plugin) => plugin.tools) ?? [],
+      );
+      isolatedDeps = {
+        resolved,
+        manifest,
+        configContent: generateOpenCodeConfig(resolved, manifest),
+      };
+    }
+    return { resolved, manifest: isolatedDeps.manifest };
+  }
+
   async function ensureHost(): Promise<Host> {
     if (host) return host;
     if (isolatedDeps) {
@@ -931,6 +956,7 @@ export async function createFoundry(
     tracker: AttemptUsageTracker,
     runStartedAt: number,
     runDeadline: RunDeadline | undefined,
+    unpricedModels: Map<string, { providerID: string; modelID: string }>,
     budgetState?: RunBudgetState,
     promptText: string = input.prompt,
   ): AsyncGenerator<FoundryEvent> {
@@ -1191,6 +1217,21 @@ export async function createFoundry(
         if (deadlineStage === "final") installDeadline(FINAL_DEADLINE_MS, "final");
 
         tracker.observe(raw);
+        if (raw.type === "session.step.started") {
+          const model = raw.data?.model;
+          if (typeof model === "object" && model !== null) {
+            const providerID = (model as { providerID?: unknown }).providerID;
+            const modelID = (model as { id?: unknown }).id;
+            if (
+              typeof providerID === "string" &&
+              providerID.length > 0 &&
+              typeof modelID === "string" &&
+              modelID.length > 0
+            ) {
+              unpricedModels.set(`${providerID}/${modelID}`, { providerID, modelID });
+            }
+          }
+        }
         const terminalEvent = raw.type.startsWith("session.execution.");
         const budgetCheck = checkBudget(terminalEvent);
         if (budgetCheck === "hard") break;
@@ -1289,17 +1330,19 @@ export async function createFoundry(
         attempts: runAttempts,
         durationMs: Date.now() - runStartedAt,
       });
+    const failRun = (error: FoundryError): FoundryEvent => ({
+      type: "run.failed",
+      error,
+      usage: terminalUsage(),
+    });
     const tried: ConcreteModel[] = [];
+    const unpricedModels = new Map<string, { providerID: string; modelID: string }>();
     let system: RunSystemInstruction | undefined;
     if (input.system !== undefined) {
       try {
         system = validateRunSystem(input.system);
       } catch (error) {
-        yield {
-          type: "run.failed",
-          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid system instruction"),
-          usage: terminalUsage(),
-        };
+        yield failRun(normalizeError(error, "INVALID_DESCRIPTOR", "Invalid system instruction"));
         return;
       }
     }
@@ -1308,11 +1351,7 @@ export async function createFoundry(
       try {
         outputSpec = validateStructuredOutput(input.output);
       } catch (error) {
-        yield {
-          type: "run.failed",
-          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid structured output"),
-          usage: terminalUsage(),
-        };
+        yield failRun(normalizeError(error, "INVALID_DESCRIPTOR", "Invalid structured output"));
         return;
       }
     }
@@ -1321,11 +1360,7 @@ export async function createFoundry(
       try {
         budget = validateBudget(input.budget);
       } catch (error) {
-        yield {
-          type: "run.failed",
-          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid budget"),
-          usage: terminalUsage(),
-        };
+        yield failRun(normalizeError(error, "INVALID_DESCRIPTOR", "Invalid budget"));
         return;
       }
     }
@@ -1359,11 +1394,7 @@ export async function createFoundry(
       try {
         validateCapabilities(input.capabilities, { knownTools: brokeredToolNames });
       } catch (error) {
-        yield {
-          type: "run.failed",
-          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid capability set"),
-          usage: terminalUsage(),
-        };
+        yield failRun(normalizeError(error, "INVALID_DESCRIPTOR", "Invalid capability set"));
         return;
       }
     }
@@ -1372,11 +1403,7 @@ export async function createFoundry(
       try {
         capture = validateRepoCapture(input.capture);
       } catch (error) {
-        yield {
-          type: "run.failed",
-          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid repository capture"),
-          usage: terminalUsage(),
-        };
+        yield failRun(normalizeError(error, "INVALID_DESCRIPTOR", "Invalid repository capture"));
         return;
       }
     }
@@ -1384,11 +1411,7 @@ export async function createFoundry(
     if (input.model !== undefined) {
       const parsed = modelRefSchema.safeParse(input.model);
       if (!parsed.success) {
-        yield {
-          type: "run.failed",
-          error: fromZodError(parsed.error, "INVALID_DESCRIPTOR", "Invalid model override"),
-          usage: terminalUsage(),
-        };
+        yield failRun(fromZodError(parsed.error, "INVALID_DESCRIPTOR", "Invalid model override"));
         return;
       }
       modelRef = parsed.data;
@@ -1397,11 +1420,7 @@ export async function createFoundry(
     try {
       models = resolveModels(modelRef, plan.policy, plan.modelSets);
     } catch (error) {
-      yield {
-        type: "run.failed",
-        error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid model reference"),
-        usage: terminalUsage(),
-      };
+      yield failRun(normalizeError(error, "INVALID_DESCRIPTOR", "Invalid model reference"));
       return;
     }
     if (models.length === 0) {
@@ -1416,6 +1435,24 @@ export async function createFoundry(
       return;
     }
     const requestedDirectory = input.directory ?? process.cwd();
+    if (isolated !== undefined && isolated.pricing.onUnknownCost === "fail") {
+      const declared = declaredPriceModels(ensureIsolatedDeps().resolved);
+      const selected = models[0]!;
+      const selectedID = `${selected.providerID}/${selected.modelID}`;
+      const unpriced = declared.has(selectedID) ? [] : [selectedID];
+      if (unpriced.length > 0) {
+        yield failRun(
+          new FoundryError({
+            code: "INVALID_DESCRIPTOR",
+            message: `Model(s) without a declared price: ${unpriced.join(
+              ", ",
+            )}; add pricing to the provider route or set runtime.pricing.onUnknownCost to "warn"`,
+            details: { unpriced },
+          }),
+        );
+        return;
+      }
+    }
     let directory = requestedDirectory;
     let capabilities: CapabilitySet | undefined;
     if (isolated) {
@@ -1440,11 +1477,7 @@ export async function createFoundry(
         );
         capabilities = hasCapabilities(mapped) ? mapped : undefined;
       } catch (error) {
-        yield {
-          type: "run.failed",
-          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid isolated run input"),
-          usage: terminalUsage(),
-        };
+        yield failRun(normalizeError(error, "INVALID_DESCRIPTOR", "Invalid isolated run input"));
         return;
       }
     }
@@ -1686,7 +1719,7 @@ export async function createFoundry(
             }
             return;
           }
-          const tracker = createAttemptUsageTracker(baseline);
+          const tracker = createAttemptUsageTracker(baseline, declaredFree);
           const familyBaselineOutcome = prepared.created
             ? baseline
             : await raceRunStop(
@@ -1721,6 +1754,17 @@ export async function createFoundry(
           let brokerRegistered = false;
           let instructionsSet = false;
           let promptText = input.prompt;
+          let previousAttemptUsage: RunUsage | undefined;
+          let innerFinalUsage:
+            | SessionUsage
+            | typeof RUN_ABORTED
+            | typeof RUN_DEADLINE
+            | undefined;
+          let hasInnerFinalUsage = false;
+          const finalForTracker = (finalUsage: SessionUsage | undefined) =>
+            familyBaseline !== undefined && baseline !== undefined && finalUsage !== undefined
+              ? addSessionUsage(subtractSessionUsage(finalUsage, familyBaseline), baseline)
+              : finalUsage;
 
           if (brokeredToolNames.length > 0) {
             const declared = new Set(descriptor.tools ?? []);
@@ -1792,6 +1836,8 @@ export async function createFoundry(
                 const maxRepairs =
                   outputSpec === undefined ? 0 : outputRepairCount(outputSpec);
                 for (;;) {
+                  const beforeAttempt = previousAttemptUsage ?? tracker.snapshot();
+                  unpricedModels.clear();
                   for await (const event of runAttempt(
                     runtime,
                     sessionID,
@@ -1800,11 +1846,54 @@ export async function createFoundry(
                     tracker,
                     runStartedAt,
                     runDeadline,
+                    unpricedModels,
                     budgetState,
                     promptText,
                   )) {
                     yield event;
                   }
+                  const finalUsage = await raceRunStop(
+                    finalSessionUsage(runtime, sessionID),
+                    input.signal,
+                    runDeadline,
+                  );
+                  innerFinalUsage = finalUsage;
+                  hasInnerFinalUsage = true;
+                  const afterAttempt = tracker.previewReconcile(
+                    finalUsage === RUN_ABORTED || finalUsage === RUN_DEADLINE
+                      ? undefined
+                      : finalForTracker(finalUsage),
+                  );
+                  previousAttemptUsage = afterAttempt;
+                  const attemptTokens =
+                    afterAttempt.inputTokens -
+                    beforeAttempt.inputTokens +
+                    (afterAttempt.outputTokens - beforeAttempt.outputTokens) +
+                    ((afterAttempt.reasoningTokens ?? 0) - (beforeAttempt.reasoningTokens ?? 0)) +
+                    ((afterAttempt.cacheReadTokens ?? 0) -
+                      (beforeAttempt.cacheReadTokens ?? 0)) +
+                    ((afterAttempt.cacheWriteTokens ?? 0) -
+                      (beforeAttempt.cacheWriteTokens ?? 0));
+                  const attemptCost = afterAttempt.cost - beforeAttempt.cost;
+                  const unreportedModels = [...unpricedModels.values()].filter(
+                    ({ providerID, modelID }) =>
+                      !declaredFree?.has(`${providerID}/${modelID}`),
+                  );
+                  const attemptCostSource =
+                    attemptTokens <= 0
+                      ? undefined
+                      : attemptCost > 0 ||
+                          (unpricedModels.size > 0 && unreportedModels.length === 0)
+                        ? "estimated"
+                        : "unreported";
+                  if (attemptCostSource === "unreported" && unreportedModels.length > 0) {
+                    yield {
+                      type: "run.usage.unpriced",
+                      runID,
+                      models: unreportedModels,
+                    };
+                  }
+                  if (finalUsage === RUN_ABORTED || finalUsage === RUN_DEADLINE) break;
 
                   if (
                     state.status === "wrapUp" &&
@@ -1884,11 +1973,9 @@ export async function createFoundry(
             }
           }
 
-          const finalUsage = await raceRunStop(
-            finalSessionUsage(runtime, sessionID),
-            input.signal,
-            runDeadline,
-          );
+          const finalUsage = hasInnerFinalUsage
+            ? innerFinalUsage
+            : await raceRunStop(finalSessionUsage(runtime, sessionID), input.signal, runDeadline);
           if (finalUsage === RUN_DEADLINE) {
             runUsage = addRunUsage(runUsage, tracker.reconcile(undefined));
             if (budgetState !== undefined) {
@@ -1902,16 +1989,7 @@ export async function createFoundry(
           } else if (finalUsage === RUN_ABORTED) {
             runUsage = addRunUsage(runUsage, tracker.reconcile(undefined));
           } else {
-            const finalForTracker =
-              familyBaseline !== undefined &&
-              baseline !== undefined &&
-              finalUsage !== undefined
-                ? addSessionUsage(
-                    subtractSessionUsage(finalUsage, familyBaseline),
-                    baseline,
-                  )
-                : finalUsage;
-            runUsage = addRunUsage(runUsage, tracker.reconcile(finalForTracker));
+            runUsage = addRunUsage(runUsage, tracker.reconcile(finalForTracker(finalUsage)));
           }
           if (
             budgetState !== undefined &&

@@ -279,6 +279,13 @@ export type ExecutorEvent =
       step: ExecutorStep;
       durationMs: number;
       error: FoundryError;
+    }
+  | {
+      type: "executor.version";
+      executorID: string;
+      image: string;
+      imageDigest: string;
+      opencodeVersion: string;
     };
 
 /** The event streams an `EventSink` can subscribe to. */

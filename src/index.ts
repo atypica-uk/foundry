@@ -40,6 +40,8 @@ export {
   type AgentsConfig,
   type BrokerMode,
   type BrokerRuntimeOptions,
+  type ResolvedPricingOptions,
+  type UnknownCostPolicy,
 } from "./config/config";
 
 export {
@@ -119,6 +121,7 @@ export {
   type RetryConfig,
 } from "./runtime/resilience";
 export type {
+  CostSource,
   FoundryEvent,
   RawEvent,
   RunInput,

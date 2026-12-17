@@ -71,6 +71,11 @@ export interface ControlServerOptions {
    */
   captureTimeoutMs?: number;
   maxBodyBytes?: number;
+  /**
+   * The OpenCode release baked into the image, reported by `GET /health`. The
+   * host cannot otherwise tell which OpenCode version the container runs.
+   */
+  opencodeVersion?: string;
 }
 
 /** A running control server bound to one Unix socket. */
@@ -293,6 +298,7 @@ interface HandlerOptions {
   workspaceRoot: string;
   captureTimeoutMs: number;
   maxBodyBytes: number;
+  opencodeVersion: string;
 }
 
 function createHandler(
@@ -311,7 +317,7 @@ function createHandler(
             sendJSON(response, 405, { error: "method not allowed" });
             return;
           }
-          sendJSON(response, 200, { ok: true });
+          sendJSON(response, 200, { ok: true, opencodeVersion: options.opencodeVersion });
           return;
         }
         if (url.pathname === "/repo-state") {
@@ -426,7 +432,7 @@ export function resolveControlToken(env: NodeJS.ProcessEnv = process.env): strin
  * must carry `Authorization: Bearer <token>`. `PUT /capabilities` writes one
  * session file atomically at mode 0600; `DELETE /capabilities` removes it;
  * `POST /repo-state` captures a repository under `workspaceRoot`; and
- * `GET /health` reports readiness.
+ * `GET /health` reports readiness together with the baked OpenCode version.
  */
 export async function startControlServer(
   options: ControlServerOptions,
@@ -439,6 +445,7 @@ export async function startControlServer(
   const captureTimeoutMs = options.captureTimeoutMs ?? CONTROL_CAPTURE_TIMEOUT_MS;
   const workspaceRoot = options.workspaceRoot ?? CONTROL_WORKSPACE_ROOT;
   const maxBodyBytes = options.maxBodyBytes ?? CONTROL_MAX_BODY_BYTES;
+  const opencodeVersion = options.opencodeVersion ?? "unknown";
   const socketTimeoutMs = Math.max(requestTimeoutMs, captureTimeoutMs + 5_000);
 
   mkdirSync(path.dirname(socketPath), { recursive: true });
@@ -458,6 +465,7 @@ export async function startControlServer(
       workspaceRoot,
       captureTimeoutMs,
       maxBodyBytes,
+      opencodeVersion,
     }),
   );
   httpServer.requestTimeout = socketTimeoutMs;

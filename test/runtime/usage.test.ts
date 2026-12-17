@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { RunUsage } from "../../src/runtime/events";
+import type { RawEvent, RunUsage } from "../../src/runtime/events";
 import {
   addRunUsage,
   createAttemptUsageTracker,
@@ -249,6 +249,17 @@ describe("addRunUsage", () => {
     });
     expect(tools).toEqual({ read: { started: 1, completed: 0, failed: 0 } });
   });
+
+  it("folds costSource worst-wins in addRunUsage", () => {
+    const unreported = { ...emptyRunUsage(), inputTokens: 5, costSource: "unreported" as const };
+    const estimated = { ...emptyRunUsage(), inputTokens: 5, cost: 1, costSource: "estimated" as const };
+    expect(addRunUsage(unreported, estimated).costSource).toBe("unreported");
+    expect(addRunUsage(estimated, unreported).costSource).toBe("unreported");
+  });
+
+  it("keeps costSource undefined when no source was seen", () => {
+    expect(addRunUsage(emptyRunUsage(), emptyRunUsage()).costSource).toBeUndefined();
+  });
 });
 
 describe("usageToJson", () => {
@@ -285,6 +296,12 @@ describe("usageToJson", () => {
       reported: true,
       wrapUp: true,
     });
+  });
+
+  it("preserves costSource", () => {
+    expect(
+      usageToJson({ inputTokens: 1, outputTokens: 2, cost: 0, costSource: "unreported" }),
+    ).toMatchObject({ costSource: "unreported" });
   });
 
   it("omits absent optional fields and computes a missing total", () => {
@@ -556,6 +573,57 @@ describe("AttemptUsageTracker", () => {
     expect(tracker.snapshot().tools).toEqual({
       unknown: { started: 0, completed: 1, failed: 0 },
     });
+  });
+
+  it("marks a token-using step with non-zero cost as estimated", () => {
+    const t = createAttemptUsageTracker(undefined);
+    t.observe({ type: "session.step.started", data: { model: { providerID: "vertex", id: "claude-sonnet-5-5" } } } as RawEvent);
+    t.observe(updated(0, tokens()));
+    t.observe(updated(0.42, tokens({ input: 100, output: 10 })));
+    expect(t.snapshot().costSource).toBe("estimated");
+  });
+
+  it("marks tokens with zero cost as unreported", () => {
+    const t = createAttemptUsageTracker(undefined);
+    t.observe({ type: "session.step.started", data: { model: { providerID: "vertex", id: "mystery" } } } as RawEvent);
+    t.observe(updated(0, tokens()));
+    t.observe(updated(0, tokens({ input: 100, output: 10 })));
+    expect(t.snapshot().costSource).toBe("unreported");
+  });
+
+  it("marks declared-free zero-cost tokens as estimated", () => {
+    const t = createAttemptUsageTracker(undefined, new Set(["vertex/free"]));
+    t.observe(stepStarted("vertex", "free"));
+    t.observe(updated(0, tokens()));
+    t.observe(updated(0, tokens({ input: 100, output: 10 })));
+    expect(t.snapshot()).toMatchObject({ cost: 0, costSource: "estimated" });
+  });
+
+  it("uses the current declared-free model for fallback usage", () => {
+    const t = createAttemptUsageTracker(sessionUsage(), new Set(["vertex/free"]));
+    t.observe(stepStarted("vertex", "free"));
+    t.observe(stepEnded(0, tokens({ input: 100, output: 10 })));
+    expect(t.snapshot()).toMatchObject({ cost: 0, costSource: "estimated" });
+  });
+
+  it("keeps non-zero cost estimated for a declared-free model", () => {
+    const t = createAttemptUsageTracker(undefined, new Set(["vertex/free"]));
+    t.observe(stepStarted("vertex", "free"));
+    t.observe(updated(0, tokens()));
+    t.observe(updated(0.25, tokens({ input: 100, output: 10 })));
+    expect(t.snapshot()).toMatchObject({ cost: 0.25, costSource: "estimated" });
+  });
+
+  it("leaves costSource undefined for a run with no tokens", () => {
+    const t = createAttemptUsageTracker(undefined);
+    t.observe(updated(0, tokens()));
+    expect(t.snapshot().costSource).toBeUndefined();
+  });
+
+  it("leaves costSource undefined when the delta carries no tokens", () => {
+    const t = createAttemptUsageTracker(undefined);
+    t.observe(updated(5, tokens({ input: 100, output: 10 })));
+    expect(t.snapshot().costSource).toBeUndefined();
   });
 
   it("keeps turns and tools independent of usage reporting", () => {

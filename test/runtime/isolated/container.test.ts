@@ -90,6 +90,7 @@ function makeResolved(overrides: Partial<ResolvedIsolatedConfig> = {}): Resolved
     },
     credentials: { openai: "sk-provider-secret" },
     broker: { mode: "host", memoryMb: 512, cpus: 1, pidsLimit: 256 },
+    pricing: { onUnknownCost: "warn" },
     containerName: "foundry-abc123-agent",
     proxyName: "foundry-abc123-proxy",
     brokerName: "foundry-abc123-broker",
@@ -164,6 +165,16 @@ class RecordingRunner {
   count(predicate: (args: readonly string[]) => boolean): number {
     return this.calls.filter((entry) => predicate(entry.args)).length;
   }
+}
+
+/**
+ * Any `docker image inspect` invocation, digest query included.
+ *
+ * Boot uses a single image inspect: its exit code proves presence and its
+ * stdout carries the digest.
+ */
+function isImageInspect(args: readonly string[]): boolean {
+  return args[0] === "image" && args[1] === "inspect";
 }
 
 function valuesAfter(args: readonly string[], flag: string): string[] {
@@ -279,7 +290,14 @@ describe("startContainerSet", () => {
       options(runner.run),
     );
 
-    expect(runner.calls[0]!.args).toEqual(["image", "inspect", resolved.image]);
+    expect(runner.calls[0]!.args).toEqual([
+      "image",
+      "inspect",
+      "--format",
+      "{{json .RepoDigests}}",
+      resolved.image,
+    ]);
+    expect(runner.count(isImageInspect)).toBe(1);
     expect(runner.calls[1]!.args).toEqual([
       "network",
       "create",
@@ -446,7 +464,7 @@ describe("startContainerSet", () => {
       options(runner.run),
     );
 
-    const network = runner.calls[1]!.args;
+    const network = runner.calls.find((call) => call.args[0] === "network")!.args;
     expect(valuesAfter(network, "--label")).toEqual(
       expect.arrayContaining([
         "foundry.instance=abc123",
@@ -753,7 +771,7 @@ describe("startContainerSet", () => {
 
   it("fails with build instructions when the image is not local, with teardown", async () => {
     const runner = new RecordingRunner((args) =>
-      args[0] === "image" && args[1] === "inspect"
+      isImageInspect(args)
         ? ok({ code: 1, stderr: "No such image" })
         : undefined,
     );
@@ -774,7 +792,7 @@ describe("startContainerSet", () => {
 
   it("pulls the packaged default image when it is missing", async () => {
     const runner = new RecordingRunner((args) => {
-      if (args[0] === "image" && args[1] === "inspect") return ok({ code: 1 });
+      if (isImageInspect(args)) return ok({ code: 1 });
       if (args[0] === "pull") return ok({ stdout: "pulled\n" });
       return undefined;
     });
@@ -796,7 +814,7 @@ describe("startContainerSet", () => {
 
   it("does not pull the default image when pull is disabled", async () => {
     const runner = new RecordingRunner((args) =>
-      args[0] === "image" && args[1] === "inspect" ? ok({ code: 1 }) : undefined,
+      isImageInspect(args) ? ok({ code: 1 }) : undefined,
     );
     const resolved = makeResolved({ defaultImage: true, pull: false });
 
@@ -812,7 +830,7 @@ describe("startContainerSet", () => {
 
   it("fails boot when pulling the default image fails", async () => {
     const runner = new RecordingRunner((args) => {
-      if (args[0] === "image" && args[1] === "inspect") return ok({ code: 1 });
+      if (isImageInspect(args)) return ok({ code: 1 });
       if (args[0] === "pull") return ok({ code: 1, stderr: "denied" });
       return undefined;
     });
@@ -1659,13 +1677,13 @@ describe("createExecutor", () => {
     expect(first.headers.Authorization).toBe(
       `Basic ${Buffer.from(`opencode:${resolved.serverPassword}`).toString("base64")}`,
     );
-    expect(runner.count((args) => args[0] === "image" && args[1] === "inspect")).toBe(1);
+    expect(runner.count((args) => isImageInspect(args))).toBe(1);
     expect(runner.count((args) => args[0] === "run")).toBe(2);
     expect(runner.count((args) => args[0] === "port")).toBe(0);
 
     const third = await executor.start();
     expect(third.baseURL).toBe(first.baseURL);
-    expect(runner.count((args) => args[0] === "image" && args[1] === "inspect")).toBe(1);
+    expect(runner.count((args) => isImageInspect(args))).toBe(1);
 
     await executor.close();
     await executor.close();
@@ -1686,11 +1704,11 @@ describe("createExecutor", () => {
     const [first, second] = await Promise.allSettled([executor.start(), executor.start()]);
     expect(first.status).toBe("rejected");
     expect(second.status).toBe("rejected");
-    expect(runner.count((args) => args[0] === "image" && args[1] === "inspect")).toBe(1);
+    expect(runner.count((args) => isImageInspect(args))).toBe(1);
 
     const retried = await executor.start();
     expect(retried.baseURL).toBe("http://unix");
-    expect(runner.count((args) => args[0] === "image" && args[1] === "inspect")).toBe(2);
+    expect(runner.count((args) => isImageInspect(args))).toBe(2);
 
     await executor.close();
   });
@@ -1711,7 +1729,7 @@ describe("createExecutor", () => {
 
     const second = await executor.start();
     expect(second.baseURL).toBe("http://unix");
-    expect(runner.count((args) => args[0] === "image" && args[1] === "inspect")).toBe(2);
+    expect(runner.count((args) => isImageInspect(args))).toBe(2);
 
     await executor.close();
   });
@@ -1723,7 +1741,7 @@ describe("createExecutor", () => {
     });
     let imageStarted = false;
     const runner = new RecordingRunner(async (args) => {
-      if (args[0] === "image" && args[1] === "inspect") {
+      if (isImageInspect(args)) {
         imageStarted = true;
         await gate;
       }
@@ -1915,7 +1933,7 @@ describe("isolated exec seam", () => {
     expect(result).toEqual(output);
     expect(seen).toHaveLength(1);
     expect(seen[0]?.cwd).toBe("/workspace");
-    expect(runner.count((args) => args[0] === "image" && args[1] === "inspect")).toBe(1);
+    expect(runner.count((args) => isImageInspect(args))).toBe(1);
     await executor.close();
   });
 
@@ -2132,7 +2150,9 @@ describe("executor step events", () => {
     await container.waitReady(makeClient());
     await container.close();
 
-    expect(events.map((event) => [event.step, event.type])).toEqual([
+    expect(
+      events.map((event) => ["step" in event ? event.step : undefined, event.type]),
+    ).toEqual([
       ["image", "executor.step.started"],
       ["image", "executor.step.completed"],
       ["network", "executor.step.started"],
@@ -2143,10 +2163,14 @@ describe("executor step events", () => {
       ["agent", "executor.step.completed"],
       ["readiness", "executor.step.started"],
       ["readiness", "executor.step.completed"],
+      [undefined, "executor.version"],
     ]);
     expect(
       events
-        .filter((event) => event.type !== "executor.step.started")
+        .filter(
+          (event) =>
+            event.type === "executor.step.completed" || event.type === "executor.step.failed",
+        )
         .every((event) => event.durationMs >= 0),
     ).toBe(true);
   });
@@ -2200,6 +2224,237 @@ describe("executor step events", () => {
     if (failed?.type !== "executor.step.failed") throw new Error("expected a failed readiness step");
     expect(failed.error.code).toBe("RUNTIME_BOOT_FAILED");
     expect(failed.durationMs).toBeGreaterThanOrEqual(0);
+  });
+});
+
+const VERSION_INSPECT_FORMAT = ["image", "inspect", "--format", "{{json .RepoDigests}}"];
+
+function repoDigests(body: string): (args: readonly string[]) => ContainerRunResult | undefined {
+  return (args) => (args.includes("{{json .RepoDigests}}") ? ok({ stdout: body }) : undefined);
+}
+
+describe("executor.version events", () => {
+  async function startWith(
+    respond: (args: readonly string[]) => ContainerRunResult | undefined = () => undefined,
+    resolved: ResolvedIsolatedConfig = makeResolved(),
+    onEvent: (event: ExecutorEvent) => void = () => undefined,
+  ) {
+    const runner = new RecordingRunner(respond);
+    const container = await startContainerSet(
+      resolved,
+      makeManifest(),
+      "{}",
+      options(runner.run, { onEvent, controlProbe: async () => ({ opencodeVersion: "2.5.0" }) }),
+    );
+    return { runner, container };
+  }
+
+  it("emits one executor.version event after readiness with the image digest", async () => {
+    const events: ExecutorEvent[] = [];
+    const { runner, container } = await startWith(
+      repoDigests('["foundry/isolated@sha256:abc"]'),
+      makeResolved(),
+      (event) => events.push(event),
+    );
+
+    await container.waitReady(makeClient());
+    await container.close();
+
+    const version = events.filter((event) => event.type === "executor.version");
+    expect(version).toHaveLength(1);
+    expect(version[0]).toEqual({
+      type: "executor.version",
+      executorID: "abc123",
+      image: "foundry/isolated:dev",
+      imageDigest: "foundry/isolated@sha256:abc",
+      opencodeVersion: "2.5.0",
+    });
+    expect(events.at(-1)?.type).toBe("executor.version");
+    expect(events.map((event) => event.type).indexOf("executor.version")).toBe(
+      events.map((event) => event.type).lastIndexOf("executor.step.completed") + 1,
+    );
+    expect(runner.count(isImageInspect)).toBe(1);
+    expect(runner.count((args) => args[0] === "pull")).toBe(0);
+  });
+
+  it("reports unpinned when the image has no digest", async () => {
+    const events: ExecutorEvent[] = [];
+    const resolved = makeResolved({ image: "foundry/isolated:dev" });
+    const { runner, container } = await startWith(repoDigests("null"), resolved, (event) =>
+      events.push(event),
+    );
+
+    await container.waitReady(makeClient());
+    await container.close();
+
+    expect(events.find((event) => event.type === "executor.version")).toMatchObject({
+      imageDigest: "unpinned: foundry/isolated:dev",
+    });
+    expect(runner.count(isImageInspect)).toBe(1);
+    expect(runner.count((args) => args[0] === "pull")).toBe(0);
+  });
+
+  it.each([["null"], ["[]"]])(
+    "treats an exit-zero %s digest query as a present image with one inspect",
+    async (body) => {
+      const events: ExecutorEvent[] = [];
+      const { runner, container } = await startWith(repoDigests(body), makeResolved(), (event) =>
+        events.push(event),
+      );
+
+      await expect(container.waitReady(makeClient())).resolves.toBeUndefined();
+      await container.close();
+
+      expect(runner.count(isImageInspect)).toBe(1);
+      expect(
+        runner.count((args) => args.includes("--format") && args.includes("{{json .RepoDigests}}")),
+      ).toBe(1);
+      expect(runner.count((args) => args[0] === "pull")).toBe(0);
+      expect(events.find((event) => event.type === "executor.version")).toMatchObject({
+        image: "foundry/isolated:dev",
+        imageDigest: "unpinned: foundry/isolated:dev",
+      });
+    },
+  );
+
+  it.each([["[]"], ['""'], ["not json"]])(
+    "reports unpinned for a %s digest list",
+    async (body) => {
+      const events: ExecutorEvent[] = [];
+      const { container } = await startWith(repoDigests(body), makeResolved(), (event) =>
+        events.push(event),
+      );
+
+      await container.waitReady(makeClient());
+      await container.close();
+
+      expect(events.find((event) => event.type === "executor.version")?.imageDigest).toBe(
+        "unpinned: foundry/isolated:dev",
+      );
+    },
+  );
+
+  it("reports the digest gathered by the single image inspect call", async () => {
+    const { runner, container } = await startWith(repoDigests('["foundry/isolated@sha256:abc"]'));
+
+    await container.close();
+
+    expect(runner.count((args) => args.includes("{{json .RepoDigests}}"))).toBe(1);
+    expect(runner.count(isImageInspect)).toBe(1);
+  });
+
+  it("reports unknown when the control health probe has no version", async () => {
+    const events: ExecutorEvent[] = [];
+    const runner = new RecordingRunner(repoDigests("[]"));
+    const container = await startContainerSet(
+      makeResolved(),
+      makeManifest(),
+      "{}",
+      options(runner.run, {
+        onEvent: (event) => events.push(event),
+        controlProbe: async () => ({}),
+      }),
+    );
+
+    await container.waitReady(makeClient());
+    await container.close();
+
+    const version = events.find((event) => event.type === "executor.version");
+    expect(version).toMatchObject({ opencodeVersion: "unknown" });
+    if (version?.type !== "executor.version") throw new Error("expected an executor.version event");
+    expect(version.imageDigest).not.toBe("");
+    expect(version.image).toBe("foundry/isolated:dev");
+  });
+
+  it("emits no executor.version event when readiness fails", async () => {
+    const events: ExecutorEvent[] = [];
+    const runner = new RecordingRunner(repoDigests("[]"));
+    const container = await startContainerSet(
+      makeResolved(),
+      makeManifest(),
+      "{}",
+      options(runner.run, {
+        onEvent: (event) => events.push(event),
+        readiness: fastReadiness({ value: 0 }),
+      }),
+    );
+
+    await expect(
+      container.waitReady(makeClient({ agents: async () => [] })),
+    ).rejects.toMatchObject({ code: "RUNTIME_BOOT_FAILED" });
+
+    expect(events.some((event) => event.type === "executor.version")).toBe(false);
+  });
+
+  it("reports the digest from one post-pull image inspect", async () => {
+    const events: ExecutorEvent[] = [];
+    let inspections = 0;
+    const runner = new RecordingRunner((args) => {
+      if (isImageInspect(args)) {
+        inspections += 1;
+        return inspections === 1
+          ? ok({ code: 1 })
+          : repoDigests('["foundry/isolated@sha256:pulled"]')(args);
+      }
+      if (args[0] === "pull") return ok({ stdout: "pulled\n" });
+      return undefined;
+    });
+    const container = await startContainerSet(
+      makeResolved({ defaultImage: true }),
+      makeManifest(),
+      "{}",
+      options(runner.run, { onEvent: (event) => events.push(event) }),
+    );
+
+    await container.waitReady(makeClient());
+    await container.close();
+
+    expect(events.find((event) => event.type === "executor.version")?.imageDigest).toBe(
+      "foundry/isolated@sha256:pulled",
+    );
+    expect(runner.count(isImageInspect)).toBe(2);
+    expect(runner.count((args) => args[0] === "pull")).toBe(1);
+  });
+
+  it("reports unpinned with one post-pull inspect when no digest is available", async () => {
+    const events: ExecutorEvent[] = [];
+    let inspections = 0;
+    const runner = new RecordingRunner((args) => {
+      if (isImageInspect(args)) {
+        inspections += 1;
+        return inspections === 1 ? ok({ code: 1 }) : repoDigests("[]")(args);
+      }
+      if (args[0] === "pull") return ok({ stdout: "pulled\n" });
+      return undefined;
+    });
+    const container = await startContainerSet(
+      makeResolved({ defaultImage: true }),
+      makeManifest(),
+      "{}",
+      options(runner.run, { onEvent: (event) => events.push(event) }),
+    );
+
+    await container.waitReady(makeClient());
+    await container.close();
+
+    expect(events.find((event) => event.type === "executor.version")?.imageDigest).toBe(
+      "unpinned: foundry/isolated:dev",
+    );
+    expect(runner.count(isImageInspect)).toBe(2);
+    expect(runner.count((args) => args[0] === "pull")).toBe(1);
+  });
+
+  it("does nothing without an onEvent sink", async () => {
+    const runner = new RecordingRunner(repoDigests("[]"));
+    const container = await startContainerSet(
+      makeResolved(),
+      makeManifest(),
+      "{}",
+      options(runner.run),
+    );
+
+    await expect(container.waitReady(makeClient())).resolves.toBeUndefined();
+    await container.close();
   });
 });
 

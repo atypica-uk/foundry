@@ -40,8 +40,19 @@ afterEach(async () => {
   root = "";
 });
 
+function startClient(socketPath: string): { client: ControlClient } {
+  return {
+    client: createControlClient({
+      controlSocketPath: socketPath,
+      controlToken: TOKEN,
+      timeoutMs: 500,
+      handshakeTimeoutMs: 500,
+    }),
+  };
+}
+
 async function startServer(
-  options: { captureTimeoutMs?: number } = {},
+  options: { captureTimeoutMs?: number; opencodeVersion?: string } = {},
 ): Promise<{ client: ControlClient; socketPath: string }> {
   const socketPath = path.join(root, "control.sock");
   const server = await startControlServer({
@@ -205,10 +216,31 @@ describe("createControlClient", () => {
     expect(readdirSync(capabilityStateDirectory(stateDirectory))).toEqual([]);
   });
 
-  it("probes health", async () => {
-    const { client } = await startServer();
+  it("probes health and reports the baked OpenCode version", async () => {
+    const { client } = await startServer({ opencodeVersion: "2.5.0" });
 
-    await expect(client.health()).resolves.toBeUndefined();
+    await expect(client.health()).resolves.toEqual({ opencodeVersion: "2.5.0" });
+  });
+
+  it("tolerates an /health body without opencodeVersion", async () => {
+    const socketPath = await startResponder(200, JSON.stringify({ ok: true }));
+    const { client } = await startClient(socketPath);
+
+    await expect(client.health()).resolves.toEqual({});
+  });
+
+  it("tolerates an empty /health body", async () => {
+    const socketPath = await startResponder(200, "");
+    const { client } = await startClient(socketPath);
+
+    await expect(client.health()).resolves.toEqual({});
+  });
+
+  it("tolerates a non-JSON /health body", async () => {
+    const socketPath = await startResponder(200, "ok");
+    const { client } = await startClient(socketPath);
+
+    await expect(client.health()).resolves.toEqual({});
   });
 
   it("captures repository state over the authenticated control socket", async () => {

@@ -6,7 +6,7 @@
 
 # Type Alias: FoundryEvent
 
-> **FoundryEvent** = \{ `agentID`: `string`; `runID`: `string`; `sessionID`: `string`; `type`: `"run.started"`; \} \| \{ `attempt`: `number`; `delayMs`: `number`; `error`: [`FoundryError`](../classes/FoundryError.md); `model`: [`ConcreteModel`](ConcreteModel.md); `runID`: `string`; `type`: `"run.retrying"`; \} \| \{ `error`: [`FoundryError`](../classes/FoundryError.md); `from`: [`ConcreteModel`](ConcreteModel.md); `runID`: `string`; `to`: [`ConcreteModel`](ConcreteModel.md); `type`: `"run.fallback"`; \} \| \{ `dimension`: [`BudgetDimension`](BudgetDimension.md); `runID`: `string`; `type`: `"run.wrapUp"`; \} \| \{ `attempt`: `number`; `maxRepairs`: `number`; `message`: `string`; `runID`: `string`; `type`: `"run.repair"`; \} \| \{ `text`: `string`; `type`: `"text.delta"`; \} \| \{ `input`: [`Json`](Json.md); `tool`: `string`; `type`: `"tool.started"`; \} \| \{ `result`: `ToolResultLike`; `tool`: `string`; `type`: `"tool.completed"`; \} \| \{ `error`: [`FoundryError`](../classes/FoundryError.md); `tool`: `string`; `type`: `"tool.failed"`; \} \| \{ `result`: [`RunResult`](../interfaces/RunResult.md); `type`: `"run.completed"`; \} \| \{ `error`: [`FoundryError`](../classes/FoundryError.md); `type`: `"run.failed"`; `usage?`: [`RunUsage`](../interfaces/RunUsage.md); \}
+> **FoundryEvent** = \{ `agentID`: `string`; `runID`: `string`; `sessionID`: `string`; `type`: `"run.started"`; \} \| \{ `attempt`: `number`; `delayMs`: `number`; `error`: [`FoundryError`](../classes/FoundryError.md); `model`: [`ConcreteModel`](ConcreteModel.md); `runID`: `string`; `type`: `"run.retrying"`; \} \| \{ `error`: [`FoundryError`](../classes/FoundryError.md); `from`: [`ConcreteModel`](ConcreteModel.md); `runID`: `string`; `to`: [`ConcreteModel`](ConcreteModel.md); `type`: `"run.fallback"`; \} \| \{ `dimension`: [`BudgetDimension`](BudgetDimension.md); `runID`: `string`; `type`: `"run.wrapUp"`; \} \| \{ `attempt`: `number`; `maxRepairs`: `number`; `message`: `string`; `runID`: `string`; `type`: `"run.repair"`; \} \| \{ `models`: `object`[]; `runID`: `string`; `type`: `"run.usage.unpriced"`; \} \| \{ `text`: `string`; `type`: `"text.delta"`; \} \| \{ `input`: [`Json`](Json.md); `tool`: `string`; `type`: `"tool.started"`; \} \| \{ `result`: `ToolResultLike`; `tool`: `string`; `type`: `"tool.completed"`; \} \| \{ `error`: [`FoundryError`](../classes/FoundryError.md); `tool`: `string`; `type`: `"tool.failed"`; \} \| \{ `result`: [`RunResult`](../interfaces/RunResult.md); `type`: `"run.completed"`; \} \| \{ `error`: [`FoundryError`](../classes/FoundryError.md); `type`: `"run.failed"`; `usage?`: [`RunUsage`](../interfaces/RunUsage.md); \}
 
 The canonical stream of run events (text deltas, tool activity, terminal result).
 
@@ -47,6 +47,14 @@ The run crossed its soft budget and asked the agent to finish.
 \{ `attempt`: `number`; `maxRepairs`: `number`; `message`: `string`; `runID`: `string`; `type`: `"run.repair"`; \}
 
 The run's structured output failed validation and a repair turn was sent.
+
+***
+
+### Type Literal
+
+\{ `models`: `object`[]; `runID`: `string`; `type`: `"run.usage.unpriced"`; \}
+
+A token-using model had no price; its cost is unknown, not free.
 
 ***
 

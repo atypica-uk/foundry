@@ -47,6 +47,9 @@ export interface RunInput {
 /** Terminal status of a run. */
 export type RunStatus = "completed" | "aborted" | "failed";
 
+/** Where a run's cost came from, or why it is unknown. */
+export type CostSource = "reported" | "estimated" | "unreported";
+
 /** Token/cost usage for a run. */
 export interface RunUsage {
   inputTokens: number;
@@ -56,6 +59,8 @@ export interface RunUsage {
   cacheWriteTokens?: number;
   totalTokens?: number;
   cost: number;
+  /** `"estimated"` catalog/config-derived, `"unreported"` tokens with no price. */
+  costSource?: CostSource;
   turns?: number;
   durationMs?: number;
   model?: ConcreteModel;
@@ -119,6 +124,12 @@ export type FoundryEvent =
       attempt: number;
       maxRepairs: number;
       message: string;
+    }
+  /** A token-using model had no price; its cost is unknown, not free. */
+  | {
+      type: "run.usage.unpriced";
+      runID: string;
+      models: Array<{ providerID: string; modelID: string }>;
     }
   | { type: "text.delta"; text: string }
   | { type: "tool.started"; tool: string; input: Json }

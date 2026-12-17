@@ -156,6 +156,58 @@ function metadataLookup(
 }
 
 /**
+ * The models whose route declares explicit pricing, keyed `"providerID/modelID"`.
+ *
+ * A route's declared pricing is authoritative whether or not a manifest selects
+ * the model: per-run overrides never reach the manifest, so a priced model is
+ * declared even when no policy tier or agent references it. A `canonical`
+ * route contributes only the models it prices explicitly; catalog-inherited
+ * prices are invisible to the host and count as undeclared.
+ */
+export function declaredPriceModels(resolved: ResolvedIsolatedConfig): Set<string> {
+  const declared = new Set<string>();
+  for (const [providerID, route] of Object.entries(resolved.routes)) {
+    for (const metadata of Object.values(route.models ?? {})) {
+      if (metadata.pricing === undefined) continue;
+      for (const modelID of [metadata.id, ...(metadata.aliases ?? [])]) {
+        declared.add(`${providerID}/${modelID}`);
+      }
+    }
+  }
+  return declared;
+}
+
+function hasOnlyZeroRates(pricing: ModelPricing): boolean {
+  const zeroCache = (cache: ModelPricing["cache"]): boolean =>
+    (cache?.read ?? 0) === 0 && (cache?.write ?? 0) === 0;
+  return (
+    pricing.input === 0 &&
+    pricing.output === 0 &&
+    zeroCache(pricing.cache) &&
+    (pricing.tiers ?? []).every(
+      (tier) => tier.input === 0 && tier.output === 0 && zeroCache(tier.cache),
+    )
+  );
+}
+
+/**
+ * The models whose declared base, cache and tier rates are all zero, keyed
+ * `"providerID/modelID"` and including aliases.
+ */
+export function declaredFreeModels(resolved: ResolvedIsolatedConfig): Set<string> {
+  const declared = new Set<string>();
+  for (const [providerID, route] of Object.entries(resolved.routes)) {
+    for (const metadata of Object.values(route.models ?? {})) {
+      if (metadata.pricing === undefined || !hasOnlyZeroRates(metadata.pricing)) continue;
+      for (const modelID of [metadata.id, ...(metadata.aliases ?? [])]) {
+        declared.add(`${providerID}/${modelID}`);
+      }
+    }
+  }
+  return declared;
+}
+
+/**
  * Generates the OpenCode configuration content mounted into the agent container.
  *
  * Providers point at the proxy and carry only the proxy token. Real provider
@@ -176,7 +228,13 @@ export function generateOpenCodeConfig(
       route.canonical === undefined ? undefined : normalizeCanonicalProviderID(route.canonical);
     const vertex = isVertexRoute(providerID, route) ? vertexLocation(route) : undefined;
     const modelBaseURLs = new Map<string, string>();
-    const providerModels = manifest.models[providerID] ?? [];
+    const providerModels = [...(manifest.models[providerID] ?? [])];
+    for (const metadata of Object.values(route.models ?? {})) {
+      if (metadata.pricing === undefined) continue;
+      for (const modelID of [metadata.id, ...(metadata.aliases ?? [])]) {
+        if (!providerModels.includes(modelID)) providerModels.push(modelID);
+      }
+    }
     if (vertex !== undefined) {
       for (const modelID of providerModels) {
         const prefix = vertexModelPrefix(route, modelID, vertex);

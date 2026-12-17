@@ -24,6 +24,7 @@ import {
   startControlServer,
   type RunningControlServer,
 } from "../../isolated/src/control";
+import { resolveOpenCodeVersion } from "../../isolated/src/server";
 import {
   MAX_SESSION_ID_LENGTH,
   capabilityStateDirectory,
@@ -133,13 +134,39 @@ function rawRequestWithoutHandshake(socketPath: string): Promise<Buffer> {
   });
 }
 
+function versionFileFor(contents: string): string {
+  const directory = mkdtempSync(path.join(tmpdir(), "foundry-version-"));
+  versions.push(directory);
+  const file = path.join(directory, "version.json");
+  writeFileSync(file, contents);
+  return file;
+}
+
+async function getHealth(contents: string): Promise<unknown> {
+  const versionFile = versionFileFor(contents);
+  const { socketPath } = await startServer({
+    opencodeVersion: resolveOpenCodeVersion({ FOUNDRY_VERSION_FILE: versionFile }),
+  });
+  const response = await rawRequest(socketPath, TOKEN, {
+    method: "GET",
+    path: "/health",
+    authorization: `Bearer ${TOKEN}`,
+  });
+  expect(response.status).toBe(200);
+  return JSON.parse(response.body);
+}
+
 let root = "";
 const servers: RunningControlServer[] = [];
+const versions: string[] = [];
 
 afterEach(async () => {
   vi.unstubAllEnvs();
   for (const server of servers.splice(0)) await server.close();
   if (root !== "") rmSync(root, { recursive: true, force: true });
+  for (const directory of versions.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
   root = "";
 });
 
@@ -148,6 +175,7 @@ interface StartServerOptions {
   workspaceRoot?: string;
   captureTimeoutMs?: number;
   requestTimeoutMs?: number;
+  opencodeVersion?: string;
 }
 
 async function startServer(options: StartServerOptions = {}): Promise<{
@@ -220,7 +248,28 @@ describe("control server", () => {
     });
 
     expect(response.status).toBe(200);
-    expect(JSON.parse(response.body)).toEqual({ ok: true });
+    expect(JSON.parse(response.body)).toEqual({ ok: true, opencodeVersion: "unknown" });
+  });
+
+  it("reports opencodeVersion in /health", async () => {
+    const body = await getHealth(JSON.stringify({ opencodeVersion: "2.5.0" }));
+    expect(body).toEqual({ ok: true, opencodeVersion: "2.5.0" });
+  });
+
+  it("reports unknown when no version is available", async () => {
+    const { socketPath } = await startServer({
+      opencodeVersion: resolveOpenCodeVersion({
+        FOUNDRY_VERSION_FILE: "/nonexistent/version.json",
+      }),
+    });
+    const response = await rawRequest(socketPath, TOKEN, {
+      method: "GET",
+      path: "/health",
+      authorization: `Bearer ${TOKEN}`,
+    });
+
+    expect(response.status).toBe(200);
+    expect(JSON.parse(response.body)).toEqual({ ok: true, opencodeVersion: "unknown" });
   });
 
   it("rejects requests without a bearer token or with the wrong one", async () => {
@@ -716,6 +765,31 @@ describe("control server", () => {
       rmSync(directory, { recursive: true, force: true });
     }
     expect(() => resolveControlToken({})).toThrow();
+  });
+
+  it("resolves the baked OpenCode version and never throws", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "foundry-version-resolve-"));
+    try {
+      const valid = path.join(directory, "valid.json");
+      writeFileSync(valid, JSON.stringify({ opencodeVersion: "2.5.0" }));
+      expect(resolveOpenCodeVersion({ FOUNDRY_VERSION_FILE: valid })).toBe("2.5.0");
+
+      const invalid = ["", "{", "[]", "null", "{}", '{"opencodeVersion":""}'];
+      const files = invalid.map((contents, index) => {
+        const file = path.join(directory, `invalid-${index}.json`);
+        writeFileSync(file, contents);
+        return file;
+      });
+      const nonString = path.join(directory, "non-string.json");
+      writeFileSync(nonString, '{"opencodeVersion":7}');
+      const unreadable = [nonString, path.join(directory, "missing.json"), directory, ""];
+      for (const file of [...files, ...unreadable]) {
+        expect(resolveOpenCodeVersion({ FOUNDRY_VERSION_FILE: file })).toBe("unknown");
+      }
+      expect(resolveOpenCodeVersion({})).toBe("unknown");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("fails clearly when the control token file is missing or empty", async () => {

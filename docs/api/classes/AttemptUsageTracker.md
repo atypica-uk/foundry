@@ -17,13 +17,19 @@ form a fallback sum. Every field is the monotonic maximum of the sources.
 
 ### Constructor
 
-> **new AttemptUsageTracker**(`baseline`): `AttemptUsageTracker`
+> **new AttemptUsageTracker**(`baseline`, `declaredFreeModels?`): `AttemptUsageTracker`
+
+Creates a tracker with optional `"providerID/modelID"` keys for declared-free models.
 
 #### Parameters
 
 ##### baseline
 
 [`SessionUsage`](../interfaces/SessionUsage.md) \| `undefined`
+
+##### declaredFreeModels?
+
+`ReadonlySet`\<`string`\>
 
 #### Returns
 
@@ -46,6 +52,24 @@ Records a raw session event; callers must already have filtered by session.
 #### Returns
 
 `void`
+
+***
+
+### previewReconcile()
+
+> **previewReconcile**(`final`): [`RunUsage`](../interfaces/RunUsage.md)
+
+Returns the final reconciled usage without changing the tracker state.
+
+#### Parameters
+
+##### final
+
+[`SessionUsage`](../interfaces/SessionUsage.md) \| `undefined`
+
+#### Returns
+
+[`RunUsage`](../interfaces/RunUsage.md)
 
 ***
 

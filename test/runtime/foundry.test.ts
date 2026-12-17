@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { createFoundry } from "../../src/runtime/foundry";
 import { defineAgent } from "../../src/descriptors/agent";
 import { definePlugin } from "../../src/plugins/definePlugin";
@@ -2338,6 +2339,342 @@ describe("budgets and usage", () => {
     expect(calls).toEqual([]);
   });
 
+  it("emits one run.usage.unpriced event for a token-using unpriced model", async () => {
+    const { host } = fakeHost({
+      script: [
+        { event: stepStarted("ses_1", "vertex", "mystery") },
+        { event: usageEvent("ses_1", 100) },
+        { event: deltaEvent("ses_1", "ok") },
+      ],
+    });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+    const unpriced = events.filter((event) => event.type === "run.usage.unpriced");
+    expect(unpriced).toHaveLength(1);
+    expect(unpriced[0]).toMatchObject({
+      models: [{ providerID: "vertex", modelID: "mystery" }],
+    });
+    expect(events.at(-1)?.type).toBe("run.completed");
+    expect(events.indexOf(unpriced[0]!)).toBe(events.length - 2);
+  });
+
+  it("does not emit run.usage.unpriced when cost is estimated", async () => {
+    const { host } = fakeHost({
+      script: [
+        { event: stepStarted("ses_1") },
+        { event: usageEvent("ses_1", 100, 0, 1) },
+        { event: deltaEvent("ses_1", "ok") },
+      ],
+    });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+    expect(events.some((event) => event.type === "run.usage.unpriced")).toBe(false);
+    const terminal = events.at(-1);
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.usage?.costSource).toBe("estimated");
+  });
+
+  it("does not emit run.usage.unpriced when the run used no tokens", async () => {
+    const { host } = fakeHost({
+      script: [
+        { event: stepStarted("ses_1", "vertex", "mystery") },
+        { event: deltaEvent("ses_1", "ok") },
+      ],
+    });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+    expect(events.some((event) => event.type === "run.usage.unpriced")).toBe(false);
+    const terminal = events.at(-1);
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.usage?.costSource).toBeUndefined();
+  });
+
+  it("emits run.usage.unpriced when only final reconciliation reports unpriced tokens", async () => {
+    let gets = 0;
+    const { host } = fakeHost({
+      script: [
+        { event: stepStarted("ses_1", "vertex", "mystery") },
+        { event: deltaEvent("ses_1", "ok") },
+      ],
+      usage: () => {
+        gets += 1;
+        return sessionUsage(gets === 1 ? 0 : 100);
+      },
+    });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+    const unpriced = events.filter((event) => event.type === "run.usage.unpriced");
+    expect(unpriced).toHaveLength(1);
+    expect(unpriced[0]?.models).toEqual([{ providerID: "vertex", modelID: "mystery" }]);
+    const terminal = events.at(-1);
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.usage).toMatchObject({
+      totalTokens: 100,
+      cost: 0,
+      costSource: "unreported",
+    });
+  });
+
+  it("does not warn for live zero-cost tokens when final reconciliation supplies a cost", async () => {
+    let gets = 0;
+    const { host } = fakeHost({
+      script: [
+        { event: stepStarted("ses_1", "vertex", "mystery") },
+        { event: usageEvent("ses_1", 100) },
+        { event: deltaEvent("ses_1", "ok") },
+      ],
+      usage: () => {
+        gets += 1;
+        return { ...sessionUsage(gets === 1 ? 0 : 100), cost: gets === 1 ? 0 : 0.25 };
+      },
+    });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+    expect(events.some((event) => event.type === "run.usage.unpriced")).toBe(false);
+    const terminal = events.at(-1);
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.usage).toMatchObject({
+      totalTokens: 100,
+      cost: 0.25,
+      costSource: "estimated",
+    });
+  });
+
+  it("emits run.usage.unpriced for both an original prompt and its unpriced repair", async () => {
+    const behaviors: Record<string, FakeBehavior> = {
+      ses_1: {
+        script: [
+          { event: stepStarted("ses_1", "vertex", "mystery") },
+          { event: usageEvent("ses_1", 100) },
+          { event: deltaEvent("ses_1", "not json") },
+        ],
+        onPrompt: () => {
+          behaviors.ses_1!.script = [
+            { event: stepStarted("ses_1", "vertex", "mystery") },
+            { event: usageEvent("ses_1", 200) },
+            { event: deltaEvent("ses_1", '{"answer":"fixed"}') },
+          ];
+        },
+      },
+    };
+    const { host, calls } = fakeHost({ behaviors });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        output: { schema: z.object({ answer: z.string() }) },
+      }),
+    );
+
+    expect(calls.filter((call) => call === "prompt")).toHaveLength(2);
+    const unpriced = events.filter((event) => event.type === "run.usage.unpriced");
+    expect(unpriced).toHaveLength(2);
+    expect(unpriced[0]?.models).toEqual([{ providerID: "vertex", modelID: "mystery" }]);
+    expect(unpriced[1]?.models).toEqual([{ providerID: "vertex", modelID: "mystery" }]);
+    const repairIndex = events.findIndex((event) => event.type === "run.repair");
+    expect(events.indexOf(unpriced[0]!)).toBeLessThan(repairIndex);
+    expect(events.indexOf(unpriced[1]!)).toBeGreaterThan(repairIndex);
+    expect(events.indexOf(unpriced[1]!)).toBe(events.length - 2);
+    expect(events.at(-1)?.type).toBe("run.completed");
+  });
+
+  it("retains the original unpriced warning when its repair fails before a step", async () => {
+    const behaviors: Record<string, FakeBehavior> = {
+      ses_1: {
+        script: [
+          { event: stepStarted("ses_1", "vertex", "mystery") },
+          { event: usageEvent("ses_1", 100) },
+          { event: deltaEvent("ses_1", "not json") },
+        ],
+        onPrompt: () => {
+          behaviors.ses_1!.script = [{ event: failureEvent("ses_1", transientError) }];
+        },
+      },
+    };
+    const { host, calls } = fakeHost({ behaviors });
+    const foundry = await makeFoundry(host, { retry: { attempts: 1 } });
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        output: { schema: z.object({ answer: z.string() }) },
+      }),
+    );
+
+    expect(calls.filter((call) => call === "prompt")).toHaveLength(2);
+    const unpriced = events.filter((event) => event.type === "run.usage.unpriced");
+    expect(unpriced).toHaveLength(1);
+    expect(unpriced[0]?.models).toEqual([{ providerID: "vertex", modelID: "mystery" }]);
+    expect(events.indexOf(unpriced[0]!)).toBeLessThan(
+      events.findIndex((event) => event.type === "run.repair"),
+    );
+    expect(events.at(-1)?.type).toBe("run.failed");
+  });
+
+  it("uses the repair delta rather than an earlier estimated prompt for unpriced warnings", async () => {
+    const behaviors: Record<string, FakeBehavior> = {
+      ses_1: {
+        script: [
+          { event: stepStarted("ses_1", "vertex", "mystery") },
+          { event: usageEvent("ses_1", 100, 0, 1) },
+          { event: deltaEvent("ses_1", "not json") },
+        ],
+        onPrompt: () => {
+          behaviors.ses_1!.script = [
+            { event: stepStarted("ses_1", "vertex", "mystery") },
+            { event: usageEvent("ses_1", 200, 0, 1) },
+            { event: deltaEvent("ses_1", '{"answer":"fixed"}') },
+          ];
+        },
+      },
+    };
+    const { host, calls } = fakeHost({ behaviors });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        output: { schema: z.object({ answer: z.string() }) },
+      }),
+    );
+
+    expect(calls.filter((call) => call === "prompt")).toHaveLength(2);
+    const unpriced = events.filter((event) => event.type === "run.usage.unpriced");
+    expect(unpriced).toHaveLength(1);
+    expect(unpriced[0]?.models).toEqual([{ providerID: "vertex", modelID: "mystery" }]);
+    expect(events.indexOf(unpriced[0]!)).toBeGreaterThan(
+      events.findIndex((event) => event.type === "run.repair"),
+    );
+    expect(events.at(-1)?.type).toBe("run.completed");
+  });
+
+  it("emits run.usage.unpriced for each attempt that used an unpriced model", async () => {
+    const { host, created } = fakeHost({
+      createIDs: ["ses_1", "ses_2"],
+      behaviors: {
+        ses_1: {
+          script: [
+            { event: stepStarted("ses_1", "vertex", "mystery") },
+            { event: usageEvent("ses_1", 100) },
+            { event: failureEvent("ses_1", transientError) },
+          ],
+        },
+        ses_2: {
+          script: [
+            { event: stepStarted("ses_2", "vertex", "mystery") },
+            { event: usageEvent("ses_2", 100) },
+            { event: deltaEvent("ses_2", "ok") },
+          ],
+        },
+      },
+    });
+    const foundry = await makeFoundry(host, { retry });
+
+    const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+    expect(created).toEqual(["ses_1", "ses_2"]);
+    const unpriced = events.filter((event) => event.type === "run.usage.unpriced");
+    expect(unpriced).toHaveLength(2);
+    expect(unpriced[0]?.models).toEqual([{ providerID: "vertex", modelID: "mystery" }]);
+    expect(unpriced[1]?.models).toEqual([{ providerID: "vertex", modelID: "mystery" }]);
+    expect(events.at(-1)?.type).toBe("run.completed");
+  });
+
+  it("names only the models of an attempt when a run falls back to another model", async () => {
+    const { host, created } = fakeHost({
+      createIDs: ["ses_1", "ses_2"],
+      behaviors: {
+        ses_1: {
+          script: [
+            { event: stepStarted("ses_1") },
+            { event: usageEvent("ses_1", 300) },
+            { event: failureEvent("ses_1", unavailableError) },
+          ],
+        },
+        ses_2: {
+          script: [
+            { event: stepStarted("ses_2", "openrouter", "big") },
+            { event: usageEvent("ses_2", 400) },
+            { event: deltaEvent("ses_2", "ok") },
+          ],
+        },
+      },
+    });
+    const foundry = await makeFoundry(host, { modelPolicy: fallbackPolicy, retry });
+
+    const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+    expect(created).toEqual(["ses_1", "ses_2"]);
+    const unpriced = events.filter((event) => event.type === "run.usage.unpriced");
+    expect(unpriced).toHaveLength(2);
+    expect(unpriced[0]?.models).toEqual([
+      { providerID: "anthropic", modelID: "claude-sonnet-4" },
+    ]);
+    expect(unpriced[1]?.models).toEqual([{ providerID: "openrouter", modelID: "big" }]);
+  });
+
+  it("does not emit run.usage.unpriced for an attempt whose cost is estimated", async () => {
+    const { host, created } = fakeHost({
+      createIDs: ["ses_1", "ses_2"],
+      behaviors: {
+        ses_1: {
+          script: [
+            { event: stepStarted("ses_1", "vertex", "mystery") },
+            { event: usageEvent("ses_1", 100) },
+            { event: failureEvent("ses_1", transientError) },
+          ],
+        },
+        ses_2: {
+          script: [
+            { event: stepStarted("ses_2") },
+            { event: usageEvent("ses_2", 100, 0, 1) },
+            { event: deltaEvent("ses_2", "ok") },
+          ],
+        },
+      },
+    });
+    const foundry = await makeFoundry(host, { retry });
+
+    const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+    expect(created).toEqual(["ses_1", "ses_2"]);
+    const unpriced = events.filter((event) => event.type === "run.usage.unpriced");
+    const pricedModels = { providerID: "anthropic", modelID: "claude-sonnet-4" };
+    expect(unpriced.every((event) => !event.models.includes(pricedModels))).toBe(true);
+    expect(unpriced.at(0)?.models).toEqual([{ providerID: "vertex", modelID: "mystery" }]);
+    expect(unpriced).toHaveLength(1);
+    expect(events.at(-1)?.type).toBe("run.completed");
+  });
+
+  it("emits run.usage.unpriced before a terminal run.failed", async () => {
+    const { host } = fakeHost({
+      script: [
+        { event: stepStarted("ses_1", "vertex", "mystery") },
+        { event: usageEvent("ses_1", 100) },
+        { event: failureEvent("ses_1", transientError) },
+      ],
+    });
+    const foundry = await makeFoundry(host, { retry: { attempts: 1 } });
+
+    const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+    const unpriced = events.filter((event) => event.type === "run.usage.unpriced");
+    expect(unpriced).toHaveLength(1);
+    expect(events.at(-1)?.type).toBe("run.failed");
+    expect(events.indexOf(unpriced[0]!)).toBe(events.length - 2);
+  });
+
   it("records usage on a completed run", async () => {
     const { host } = fakeHost({ script: [{ event: deltaEvent("ses_1", "ok") }] });
     const foundry = await makeFoundry(host);
@@ -2455,6 +2792,289 @@ describe("createFoundry capabilities rejection", () => {
     const error = failedTerminal(events);
     expect(error.code).toBe("INVALID_DESCRIPTOR");
     expect(calls).toEqual([]);
+  });
+});
+
+describe("createFoundry pricing onUnknownCost", () => {
+  const model = { providerID: "anthropic", modelID: "claude-sonnet-4" };
+  const singleModelPolicy = {
+    tiers: { fast: model, balanced: model, powerful: model },
+    defaultTier: "balanced" as const,
+  };
+
+  function isolatedWith(
+    pricing: { onUnknownCost?: "warn" | "fail" } | undefined,
+    override: Partial<FoundryConfig> = {},
+  ) {
+    return makeFoundry(fakeHost().host, {
+      modelPolicy: singleModelPolicy,
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: { credentials: { anthropic: "test-key" } },
+        ...(pricing === undefined ? {} : { pricing }),
+      },
+      ...override,
+    });
+  }
+
+  it("fails setup before any call when a selected model is unpriced under fail", async () => {
+    const { host, calls, created, removed } = fakeHost();
+    const foundry = await makeFoundry(host, {
+      modelPolicy: singleModelPolicy,
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: { credentials: { anthropic: "test-key" } },
+        pricing: { onUnknownCost: "fail" },
+      },
+    });
+
+    await expect(foundry.run("architect", { prompt: "x" })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining("anthropic/claude-sonnet-4"),
+    });
+    expect(calls).toEqual([]);
+    expect(created).toEqual([]);
+    expect(removed).toEqual([]);
+  });
+
+  it("passes setup with a priced primary and an unpriced fallback under fail", async () => {
+    const fallback = { providerID: "openai", modelID: "gpt-4o" };
+    const { host, calls } = fakeHost({ models: [...defaultModels, fallback] });
+    const foundry = await makeFoundry(host, {
+      modelPolicy: {
+        tiers: {
+          fast: model,
+          balanced: [model, fallback],
+          powerful: model,
+        },
+        defaultTier: "balanced",
+      },
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: {
+          credentials: { anthropic: "test-key", openai: "test-key" },
+        },
+        pricing: { onUnknownCost: "fail" },
+        modelMetadata: {
+          anthropic: [
+            {
+              id: "claude-sonnet-4",
+              contextWindow: 200_000,
+              maxOutputTokens: 8_192,
+              pricing: { input: 3, output: 15 },
+            },
+          ],
+          openai: [
+            {
+              id: "gpt-4o",
+              contextWindow: 128_000,
+              maxOutputTokens: 16_384,
+            },
+          ],
+        },
+      },
+    });
+
+    const result = await foundry.run("architect", { prompt: "x" });
+
+    expect(result.status).toBe("completed");
+    expect(calls).toContain("prompt");
+  });
+
+  it("checks a per-run model override under fail", async () => {
+    const { host, calls } = fakeHost();
+    const foundry = await makeFoundry(host, {
+      modelPolicy: singleModelPolicy,
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: { credentials: { anthropic: "test-key", openai: "test-key" } },
+        pricing: { onUnknownCost: "fail" },
+        modelMetadata: {
+          anthropic: [
+            {
+              id: "claude-sonnet-4",
+              contextWindow: 200_000,
+              maxOutputTokens: 8_192,
+              pricing: { input: 3, output: 15 },
+            },
+          ],
+          openai: [{ id: "gpt-4o", contextWindow: 128_000, maxOutputTokens: 16_384 }],
+        },
+      },
+    });
+
+    const result = await foundry.run("architect", { prompt: "x" });
+    expect(result.status).toBe("completed");
+    expect(calls).toContain("prompt");
+
+    calls.length = 0;
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        model: { providerID: "openai", modelID: "gpt-4o" },
+      }),
+    );
+    const error = failedTerminal(events);
+    expect(error.code).toBe("INVALID_DESCRIPTOR");
+    expect(error.message).toContain("openai/gpt-4o");
+    expect(error.message).not.toContain("anthropic/claude-sonnet-4");
+    expect(calls).toEqual([]);
+  });
+
+  it("accepts a per-run override the route prices outside every policy tier", async () => {
+    const { host, calls } = fakeHost();
+    const foundry = await makeFoundry(host, {
+      modelPolicy: singleModelPolicy,
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: { credentials: { anthropic: "test-key" } },
+        pricing: { onUnknownCost: "fail" },
+        modelMetadata: {
+          anthropic: [
+            {
+              id: "claude-sonnet-4",
+              contextWindow: 200_000,
+              maxOutputTokens: 8_192,
+              pricing: { input: 3, output: 15 },
+            },
+            {
+              id: "claude-opus-4-5",
+              contextWindow: 200_000,
+              maxOutputTokens: 8_192,
+              pricing: { input: 15, output: 75 },
+            },
+          ],
+        },
+      },
+    });
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        model: { providerID: "anthropic", modelID: "claude-opus-4-5" },
+      }),
+    );
+
+    expect(events.some((event) => event.type === "run.failed")).toBe(false);
+    expect(calls).toContain("prompt");
+  });
+
+  it("accepts an aliased model whose route declares its price", async () => {
+    const { host, calls } = fakeHost();
+    const foundry = await makeFoundry(host, {
+      modelPolicy: singleModelPolicy,
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: { credentials: { anthropic: "test-key" } },
+        pricing: { onUnknownCost: "fail" },
+        modelMetadata: {
+          anthropic: [
+            {
+              id: "canonical-sonnet",
+              aliases: ["claude-sonnet-4"],
+              contextWindow: 200_000,
+              maxOutputTokens: 8_192,
+              pricing: { input: 3, output: 15 },
+            },
+          ],
+        },
+      },
+    });
+
+    const result = await foundry.run("architect", { prompt: "x" });
+    expect(result.status).toBe("completed");
+    expect(calls).toContain("prompt");
+  });
+
+  it("passes a declared-free model under fail without an unpriced warning", async () => {
+    const { host, calls } = fakeHost({
+      script: [
+        {
+          event: {
+            type: "session.step.started",
+            data: {
+              sessionID: "ses_1",
+              model: { providerID: "anthropic", id: "claude-sonnet-4" },
+            },
+          },
+        },
+        {
+          event: {
+            type: "session.usage.updated",
+            data: {
+              sessionID: "ses_1",
+              cost: 0,
+              tokens: {
+                input: 100,
+                output: 10,
+                reasoning: 0,
+                cache: { read: 0, write: 0 },
+              },
+            },
+          },
+        },
+        { event: deltaEvent("ses_1", "ok") },
+      ],
+    });
+    const foundry = await makeFoundry(host, {
+      modelPolicy: singleModelPolicy,
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: { credentials: { anthropic: "test-key" } },
+        pricing: { onUnknownCost: "fail" },
+        modelMetadata: {
+          anthropic: [
+            {
+              id: "claude-sonnet-4",
+              contextWindow: 200_000,
+              maxOutputTokens: 8_192,
+              pricing: { input: 0, output: 0 },
+            },
+          ],
+        },
+      },
+    });
+
+    const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+    expect(calls).toContain("prompt");
+    expect(events.some((event) => event.type === "run.usage.unpriced")).toBe(false);
+    const terminal = events.at(-1);
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.usage).toMatchObject({
+      totalTokens: 110,
+      cost: 0,
+      costSource: "estimated",
+    });
+  });
+
+  it("keeps warn as the default and runs an unpriced model", async () => {
+    const foundry = await isolatedWith(undefined);
+    const result = await foundry.run("architect", { prompt: "x" });
+    expect(result.status).toBe("completed");
+
+    const explicit = await isolatedWith({ onUnknownCost: "warn" });
+    const warned = await explicit.run("architect", { prompt: "x" });
+    expect(warned.status).toBe("completed");
+  });
+
+  it("does not enforce the policy in embedded or client mode", async () => {
+    const embedded = await makeFoundry(fakeHost().host);
+    const result = await embedded.run("architect", { prompt: "x" });
+    expect(result.status).toBe("completed");
+
+    const client = await makeFoundry(fakeHost().host, {
+      runtime: { mode: "client", baseURL: "http://127.0.0.1:1", pricing: { onUnknownCost: "fail" } } as never,
+    });
+    const clientResult = await client.run("architect", { prompt: "x" });
+    expect(clientResult.status).toBe("completed");
   });
 });
 

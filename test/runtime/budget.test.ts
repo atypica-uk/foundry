@@ -11,6 +11,7 @@ import {
 } from "../../src/runtime/budget";
 import { type RunUsage } from "../../src/runtime/events";
 import { FoundryError } from "../../src/runtime/errors";
+import { emptyRunUsage } from "../../src/runtime/usage";
 
 function expectInvalid(fn: () => unknown): void {
   try {
@@ -187,6 +188,42 @@ describe("exceededDimension", () => {
     expect(exceededDimension({ maxCost: 1 }, usage({ cost: 0.99 }))).toBeUndefined();
     expect(exceededDimension({ maxCost: 1 }, usage({ cost: 1 }))).toBe("maxCost");
     expect(exceededDimension({ maxCost: 1 }, usage({ cost: 1.01 }))).toBe("maxCost");
+  });
+
+  it("does not trip maxCost on an unreported cost", () => {
+    const used = {
+      ...emptyRunUsage(),
+      inputTokens: 1_000,
+      cost: 0,
+      costSource: "unreported" as const,
+    };
+    expect(exceededDimension({ maxCost: 0.01 }, used)).toBeUndefined();
+  });
+
+  it("still refuses with maxCost 0 when cost is unreported", () => {
+    const used = {
+      ...emptyRunUsage(),
+      inputTokens: 1_000,
+      cost: 0,
+      costSource: "unreported" as const,
+    };
+    expect(exceededDimension({ maxCost: 0 }, used)).toBe("maxCost");
+  });
+
+  it("trips maxCost normally when cost is estimated", () => {
+    const used = { ...emptyRunUsage(), cost: 0.5, costSource: "estimated" as const };
+    expect(exceededDimension({ maxCost: 0.1 }, used)).toBe("maxCost");
+  });
+
+  it("skips maxCost on unreported cost even when the recorded cost clears the limit", () => {
+    const used = { ...emptyRunUsage(), cost: 0.5, costSource: "unreported" as const };
+    expect(exceededDimension({ maxCost: 0.1 }, used)).toBeUndefined();
+  });
+
+  it("keeps the existing maxCost behaviour when costSource is absent", () => {
+    expect(exceededDimension({ maxCost: 0.1 }, usage({ cost: 0.05 }))).toBeUndefined();
+    expect(exceededDimension({ maxCost: 0.1 }, usage({ cost: 0.1 }))).toBe("maxCost");
+    expect(exceededDimension({ maxCost: 0 }, usage())).toBe("maxCost");
   });
 
   it("trips maxTokens at or over the limit", () => {

@@ -5,6 +5,7 @@ import path from "node:path";
 import type {
   IsolatedRuntimeOptions,
   IsolatedWorkspaceOptions,
+  ResolvedPricingOptions,
 } from "../../config/config";
 import {
   resolveBrokerRuntimeOptions,
@@ -187,6 +188,8 @@ export interface ResolvedIsolatedConfig {
   sidecarToken?: string;
   /** The resolved broker execution mode and sidecar resource limits. */
   broker: ResolvedBrokerRuntimeOptions;
+  /** What the runtime does when a selected model declares no price. */
+  pricing: ResolvedPricingOptions;
   /** Host skill directories mounted read-only into the agent container. */
   skills?: ResolvedIsolatedSkill[];
   /** Trusted extra OpenCode plugins already present in the image. */
@@ -709,6 +712,25 @@ function assertBooleanOption(
   return value;
 }
 
+function resolvePricing(value: unknown): ResolvedPricingOptions {
+  if (value === undefined) return { onUnknownCost: "warn" };
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    invalid('Isolated runtime option "pricing" must be an object');
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== "onUnknownCost") {
+      invalid(`Isolated runtime option "pricing" has unknown key "${key}"`);
+    }
+  }
+  if (!Object.hasOwn(record, "onUnknownCost")) return { onUnknownCost: "warn" };
+  const onUnknownCost = record.onUnknownCost;
+  if (onUnknownCost !== "warn" && onUnknownCost !== "fail") {
+    invalid('Isolated runtime option "pricing.onUnknownCost" must be "warn" or "fail"');
+  }
+  return { onUnknownCost };
+}
+
 function resolveLabels(value: unknown): Record<string, string> {
   if (value === undefined) return Object.create(null) as Record<string, string>;
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -852,6 +874,7 @@ export function resolveIsolatedConfig(
   modelSets: ModelSets = {},
 ): ResolvedIsolatedConfig {
   assertOptionsShape(options);
+  const pricing = resolvePricing(options.pricing);
 
   if (tools.length > 0) {
     invalid("Custom tools are not supported in isolated mode");
@@ -1076,6 +1099,7 @@ export function resolveIsolatedConfig(
     routes,
     credentials,
     broker,
+    pricing,
     containerName: `foundry-${instanceID}-agent`,
     proxyName: `foundry-${instanceID}-proxy`,
     brokerName: `foundry-${instanceID}-broker`,

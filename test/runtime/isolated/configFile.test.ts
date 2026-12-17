@@ -65,6 +65,7 @@ const resolved: ResolvedIsolatedConfig = {
     openrouter: "sk-or-real-key",
   },
   broker: { mode: "host", memoryMb: 512, cpus: 1, pidsLimit: 256 },
+  pricing: { onUnknownCost: "warn" },
   containerName: "foundry-abc-agent",
   proxyName: "foundry-abc-proxy",
   brokerName: "foundry-abc-broker",
@@ -311,6 +312,63 @@ describe("generateOpenCodeConfig", () => {
         },
       ],
     });
+  });
+
+  it("emits priced route models and aliases outside the manifest", () => {
+    const manifestPolicy = {
+      tiers: {
+        fast: { providerID: "vertex", modelID: "claude-sonnet-5-5" },
+        balanced: { providerID: "vertex", modelID: "claude-sonnet-5-5" },
+        powerful: { providerID: "vertex", modelID: "claude-sonnet-5-5" },
+      },
+      defaultTier: "balanced" as const,
+    };
+    const config = JSON.parse(
+      generateOpenCodeConfig(
+        {
+          ...resolved,
+          routes: {
+            vertex: {
+              baseURL: "https://vertex.test/v1",
+              auth: { type: "bearer" },
+              modelPaths: ["/v1/models/*"],
+              models: {
+                "claude-sonnet-5-5": {
+                  id: "claude-sonnet-5-5",
+                  contextWindow: 200_000,
+                  maxOutputTokens: 8_192,
+                  pricing: { input: 3, output: 15 },
+                },
+                "claude-opus-5-5": {
+                  id: "claude-opus-5-5",
+                  aliases: ["claude-opus-latest"],
+                  contextWindow: 300_000,
+                  maxOutputTokens: 16_384,
+                  maxInputTokens: 250_000,
+                  pricing: { input: 15, output: 75 },
+                },
+              },
+            },
+          },
+        },
+        buildManifest(manifestPolicy, agents),
+      ),
+    ) as Record<string, any>;
+
+    expect(config.providers.vertex.models["claude-opus-5-5"]).toEqual({
+      limit: { context: 300_000, output: 16_384, input: 250_000 },
+      cost: [{ input: 15, output: 75 }],
+    });
+    expect(config.providers.vertex.models["claude-opus-latest"]).toEqual({
+      modelID: "claude-opus-5-5",
+      limit: { context: 300_000, output: 16_384, input: 250_000 },
+      cost: [{ input: 15, output: 75 }],
+    });
+    expect(Object.keys(config.providers.vertex.models)).toEqual([
+      "claude-sonnet-5-5",
+      "claude-opus-5-5",
+      "claude-opus-latest",
+    ]);
   });
 
   it("emits a canonical catalog provider id when the route sets one", () => {

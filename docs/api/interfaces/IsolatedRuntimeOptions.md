@@ -84,6 +84,20 @@ must have metadata.
 
 ***
 
+### pricing?
+
+> `optional` **pricing?**: `object`
+
+What the isolated runtime does when a run uses a model with no declared
+price. `"warn"` (default) reports the cost as unknown and continues;
+`"fail"` refuses with `INVALID_DESCRIPTOR` before a provider call.
+
+#### onUnknownCost?
+
+> `optional` **onUnknownCost?**: `"warn"` \| `"fail"`
+
+***
+
 ### proxy?
 
 > `optional` **proxy?**: `object`

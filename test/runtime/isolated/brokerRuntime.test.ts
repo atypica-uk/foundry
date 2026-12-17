@@ -179,6 +179,7 @@ class TestRuntime {
       brokerToken: "broker-token-secret",
       sidecarToken: this.token,
       broker: { mode: "sidecar", memoryMb: 512, cpus: 1, pidsLimit: 256 },
+      pricing: { onUnknownCost: "warn" },
       routes: {},
       credentials: {},
       containerName: "foundry-abc123-agent",

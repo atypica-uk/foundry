@@ -43,6 +43,9 @@ type RuntimeOptions =
         cpus?: number;             // default 1, 0.25..4
         pidsLimit?: number;        // default 256, 96..1024
       };
+      pricing?: {
+        onUnknownCost?: "warn" | "fail"; // default "warn"
+      };
     };
 
 interface HostCaptureOptions {
@@ -363,6 +366,32 @@ metadata when you want to override it.
 
 Metadata is trusted configuration, not a security boundary. See the
 [threat model](../security/threat-model.md#t21-model-metadata-isolated).
+
+### Unknown-cost policy
+
+A run that uses tokens but reports a zero cost is normally labelled `costSource:
+"unreported"`, and `maxCost` treats that cost as unknown rather than free. In
+isolated mode, a model whose declared base, cache and tier rates are all zero is
+known to be free and is labelled `"estimated"` instead; a partial-zero
+declaration is not free. By default an unreported-cost run continues. Set
+`runtime.pricing.onUnknownCost` to `"fail"` to refuse instead:
+
+```ts
+runtime: {
+  mode: "isolated",
+  pricing: { onUnknownCost: "fail" },
+  // ...
+}
+```
+
+With `"fail"`, `run` rejects and `stream` yields a `run.failed` event when the
+agent's selected model or any per-run `model` override has no declared price.
+The setup check runs before the first provider call and names the selected model
+if its route declares no explicit `pricing`; fallback candidates are not checked
+during setup. A route that only inherits a `canonical` catalog source counts as
+undeclared, because its price lives in a catalog the host cannot see. Unknown
+keys and values outside `"warn"` and `"fail"` fail with
+`INVALID_DESCRIPTOR`.
 
 ### Brokered tools
 
@@ -955,6 +984,11 @@ type FoundryEvent =
       to: ConcreteModel;
       error: FoundryError;
     }
+  | {
+      type: "run.usage.unpriced";
+      runID: string;
+      models: Array<{ providerID: string; modelID: string }>;
+    }
   | { type: "text.delta"; text: string }
   | { type: "tool.started"; tool: string; input: Json }
   | { type: "tool.completed"; tool: string; result: { content: string; isError?: boolean } }
@@ -993,6 +1027,17 @@ before moving to the next candidate model; it names the failed `from` model, the
 `to` model and the error. Both events can precede `run.started` for a
 prepare-phase failure.
 
+A `run.usage.unpriced` event is emitted when an attempt ends with tokens but its
+own usage `costSource` is `"unreported"` — the model reported tokens and no
+cost, so its cost is unknown, not zero. It names the models that attempt used
+and is yielded before the attempt's outcome is acted on: before `run.completed`
+or `run.failed`, and before `run.retrying` or `run.fallback` when a retry or
+fallback follows. An attempt that is retried after a token-using step emits its
+own event, and a later attempt emits one only
+if it too ends unreported. No event is emitted for `"estimated"` or absent cost
+sources, or when the attempt used no tokens. Isolated models with declared
+all-zero base, cache and tier rates are `"estimated"` and do not emit this event.
+
 ### Executor events
 
 An isolated runtime boots lazily on the first run or command. Subscribe to its
@@ -1017,6 +1062,20 @@ the image role, control connection and module exports), `agent` and `readiness`:
 `executor.step.failed` carries the `FoundryError` for the failed step. A
 `reap` failure is reported but does not fail the boot. Events also reach plugin
 sinks with scope `"executor"`.
+
+After readiness succeeds, one `executor.version` event reports the image and the
+OpenCode release the agent runs:
+
+```ts
+{ type: "executor.version", executorID, image, imageDigest, opencodeVersion }
+```
+
+`imageDigest` is the image's first repository digest, inspected after any required
+pull (for example `ghcr.io/atypica-uk/foundry-isolated@sha256:…`); when the image
+has none, such as the locally built development image, it is `unpinned: <image>`.
+`opencodeVersion` is the version the agent reports from its control `/health`, or
+`"unknown"` when it reports none. The event is not emitted when readiness fails, and neither
+`imageDigest` nor `opencodeVersion` is ever empty.
 
 Subscriptions are live-only: events emitted before `subscribeExecutor` are not
 replayed, a listener error is swallowed and cannot fail the boot, and
@@ -1222,6 +1281,7 @@ interface RunUsage {
   cacheWriteTokens?: number;
   totalTokens?: number;
   cost: number;
+  costSource?: CostSource;
   turns?: number;
   durationMs?: number;
   model?: ConcreteModel;
@@ -1244,8 +1304,9 @@ console.log(result.usage?.totalTokens, result.usage?.reported);
 
 - **Shape and units.** At least one dimension is required; unknown keys,
   non-finite values and out-of-range limits are `INVALID_DESCRIPTOR` before
-  `run.started`. `maxCost` is provider-reported USD and may be `0`. `maxTokens`
-  uses OpenCode's total formula: input + output + reasoning + cache read + cache
+  `run.started`. `maxCost` is in USD, using provider-reported or
+  catalog/declared-price estimated cost, and may be `0`. `maxTokens` uses OpenCode's
+  total formula: input + output + reasoning + cache read + cache
   write. `maxTurns` counts model steps (one provider request each).
   `maxDurationMs` is wall-clock from the start of `stream()`, including host
   preparation and retry backoff.
@@ -1281,10 +1342,12 @@ console.log(result.usage?.totalTokens, result.usage?.reported);
 - **Caller abort wins.** If `input.signal` is aborted, the run reports
   `status: "aborted"`, not `BUDGET_EXCEEDED`. Budget stops are failures.
 - **Unreported usage.** `reported: true` means a usage source delivered values,
-  even if they are zero. With `reported: false`, positive cost and token limits
-  cannot constrain the provider; `maxCost: 0` still trips at zero recorded
-  usage, and turn and duration budgets still work. This is recorded honestly
-  rather than treated as enforcement.
+  even if they are zero. A token-using attempt with zero reported cost and no
+  declared all-zero pricing is `costSource: "unreported"`: `maxCost` does not
+  trip on that unknown cost (except `maxCost: 0`, which still refuses), and
+  `run.usage.unpriced` names the models. With `reported: false`, positive token
+  limits cannot constrain the provider; turn and duration budgets still work.
+  See [Unknown-cost policy](#unknown-cost-policy).
 - **Accounting boundary.** Usage includes the primary session and, when the host
   exposes a session list, all descendant/subagent sessions recursively. Embedded
   and client mode therefore count `task`/`subagent` spend against the run and

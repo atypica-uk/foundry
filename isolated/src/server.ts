@@ -36,6 +36,9 @@ export const DEFAULT_DATABASE_PATH = "/tmp/opencode/state.db";
 /** The curated, empty global config directory baked into the image. */
 export const CURATED_CONFIG_DIRECTORY = "/opt/foundry/config/curated";
 
+/** The OpenCode version record baked into the image by the Dockerfile. */
+export const VERSION_FILE_PATH = "/opt/foundry/version.json";
+
 /** The subset of process environment the container entrypoints read. */
 export type ServerEnvironment = NodeJS.ProcessEnv;
 
@@ -334,6 +337,26 @@ export function resolveControlStateDirectory(env: ServerEnvironment = process.en
   return env.FOUNDRY_CONTROL_STATE_DIR || CONTROL_STATE_DIRECTORY;
 }
 
+/**
+ * Resolves the OpenCode version the image was built with.
+ *
+ * Reads `FOUNDRY_VERSION_FILE`, or the baked `/opt/foundry/version.json`, and
+ * returns `"unknown"` when the file is absent, unreadable or malformed. A
+ * missing version must never fail readiness.
+ */
+export function resolveOpenCodeVersion(env: ServerEnvironment = process.env): string {
+  const file = env.FOUNDRY_VERSION_FILE || VERSION_FILE_PATH;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "unknown";
+    const version = (parsed as Record<string, unknown>).opencodeVersion;
+    if (typeof version !== "string" || version.trim() === "") return "unknown";
+    return version;
+  } catch {
+    return "unknown";
+  }
+}
+
 function installStopHandlers(stop: (signal: NodeJS.Signals) => Promise<void>): void {
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
     process.once(signal, () => {
@@ -348,6 +371,7 @@ async function runAgent(env: ServerEnvironment): Promise<void> {
     token: resolveControlToken(env),
     socketPath: env.FOUNDRY_CONTROL_SOCKET ?? CONTROL_SOCKET_PATH,
     stateDirectory: resolveControlStateDirectory(env),
+    opencodeVersion: resolveOpenCodeVersion(env),
   });
   let relays: RelayPair;
   try {
