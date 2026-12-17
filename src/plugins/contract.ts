@@ -262,8 +262,7 @@ export type ExecutorStep =
   | "agent"
   | "readiness"
   | "control"
-  | "models"
-  | "version";
+  | "models";
 
 /** A lifecycle event emitted by the isolated executor. */
 export type ExecutorEvent =

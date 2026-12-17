@@ -6,6 +6,6 @@
 
 # Type Alias: ExecutorStep
 
-> **ExecutorStep** = `"image"` \| `"reap"` \| `"network"` \| `"proxy"` \| `"broker"` \| `"agent"` \| `"readiness"` \| `"control"` \| `"models"` \| `"version"`
+> **ExecutorStep** = `"image"` \| `"reap"` \| `"network"` \| `"proxy"` \| `"broker"` \| `"agent"` \| `"readiness"` \| `"control"` \| `"models"`
 
 A named step in the isolated executor boot timeline.
