@@ -80,7 +80,8 @@ L ≈ needs its own spec first.
   policy hooks. First-party sidecar bundles are published in
   `@atypica/foundry-plugin-http-get@0.2.0` and
   `@atypica/foundry-plugin-github@0.2.0` (foundry-plugins #23/#24/#25), with
-  callback-based configurations still on explicit host mode until FUP-28.
+  callback-based configurations still on explicit host mode until declarative
+  hooks are designed (FUP-28).
   Implemented in the #224–#228 stack (final PR #228)
   ([design](superpowers/specs/2026-12-16-broker-sidecar-design.md);
   [issue #222](https://github.com/atypica-uk/foundry/issues/222)).

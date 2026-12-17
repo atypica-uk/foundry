@@ -425,7 +425,8 @@ execute-only handlers run in the host process only with the explicit
   sidecar is a breaking pre-1.0 change for execute-only plugins; first-party
   `@atypica/foundry-plugin-http-get@0.2.0` and
   `@atypica/foundry-plugin-github@0.2.0` ship sidecar bundles, while callbacks
-  in those plugins still require explicit host mode until FUP-28. `runtime.broker`
+  in those plugins still require explicit host mode until declarative hooks are
+  designed (FUP-28). `runtime.broker`
   is rejected in embedded and client modes, and custom images must include the
   broker role (`FOUNDRY_ROLE=broker`).
 

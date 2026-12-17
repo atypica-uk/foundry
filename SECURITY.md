@@ -144,7 +144,8 @@ can reach anything the host can; it is removed before 1.0 (FUP-27). First-party
 `@atypica/foundry-plugin-http-get@0.2.0` and
 `@atypica/foundry-plugin-github@0.2.0` ship sidecar bundles; their host-only
 policy/audit callbacks omit the sidecar descriptor fail-closed and require host
-mode until FUP-28. Review and pin plugin packages; sidecar bundles, the image
+mode until declarative hooks are designed (FUP-28). Review and pin plugin
+packages; sidecar bundles, the image
 and the container runtime are trusted code, and workers share the sidecar
 container as a per-call context boundary rather than a hostile multi-tenant
 boundary.

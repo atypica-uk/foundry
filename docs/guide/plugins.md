@@ -297,7 +297,8 @@ export async function run(input, context) {
   pre-1.0 behavior change. First-party companion bundles are published in
   `@atypica/foundry-plugin-http-get@0.2.0` and
   `@atypica/foundry-plugin-github@0.2.0`; configurations that rely on their
-  host-only policy/audit callbacks still select host mode until FUP-28. Sidecar
+  host-only policy/audit callbacks still select host mode until declarative
+  hooks are designed (FUP-28). Sidecar
   handlers receive no generic host callback bridge; required policy/audit hooks
   need a narrowly typed declarative design (FUP-28).
 
@@ -383,8 +384,9 @@ plugins: [
 
 Version 0.2.0 ships a self-contained sidecar bundle and runs in the default
 isolated sidecar mode, requiring `@atypica/foundry` ^0.2.17. The token is
-declared as a host-resolved `sidecar.credentials.GITHUB_TOKEN` value and stays
-only in host and per-call worker memory; the agent container remains on
+declared as a host-resolved `sidecar.credentials.GITHUB_TOKEN` value and lives
+in host memory and the per-call broker supervisor/worker memory; the agent
+container remains on
 `--network none`, and sidecar handlers receive only the declaring tool's
 credential map for that call. `token` accepts a static string or a refreshing
 `{ getToken }` source, and defaults to `GITHUB_TOKEN`; sidecar mode resolves and
