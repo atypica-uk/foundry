@@ -800,7 +800,7 @@ async function ensureImage(
       `Failed to pull the container image "${image}": ${pulled.stderr.trim() || `exit code ${pulled.code}`}`,
     );
   }
-  return undefined;
+  return (await inspectImage(runner, image)).digest;
 }
 
 /**

@@ -2386,11 +2386,43 @@ describe("executor.version events", () => {
     expect(events.some((event) => event.type === "executor.version")).toBe(false);
   });
 
-  it("reports unpinned when the image had to be pulled", async () => {
+  it("reports the digest from one post-pull image inspect", async () => {
     const events: ExecutorEvent[] = [];
+    let inspections = 0;
     const runner = new RecordingRunner((args) => {
       if (isImageInspect(args)) {
-        return ok({ code: 1 });
+        inspections += 1;
+        return inspections === 1
+          ? ok({ code: 1 })
+          : repoDigests('["foundry/isolated@sha256:pulled"]')(args);
+      }
+      if (args[0] === "pull") return ok({ stdout: "pulled\n" });
+      return undefined;
+    });
+    const container = await startContainerSet(
+      makeResolved({ defaultImage: true }),
+      makeManifest(),
+      "{}",
+      options(runner.run, { onEvent: (event) => events.push(event) }),
+    );
+
+    await container.waitReady(makeClient());
+    await container.close();
+
+    expect(events.find((event) => event.type === "executor.version")?.imageDigest).toBe(
+      "foundry/isolated@sha256:pulled",
+    );
+    expect(runner.count(isImageInspect)).toBe(2);
+    expect(runner.count((args) => args[0] === "pull")).toBe(1);
+  });
+
+  it("reports unpinned with one post-pull inspect when no digest is available", async () => {
+    const events: ExecutorEvent[] = [];
+    let inspections = 0;
+    const runner = new RecordingRunner((args) => {
+      if (isImageInspect(args)) {
+        inspections += 1;
+        return inspections === 1 ? ok({ code: 1 }) : repoDigests("[]")(args);
       }
       if (args[0] === "pull") return ok({ stdout: "pulled\n" });
       return undefined;
@@ -2408,6 +2440,7 @@ describe("executor.version events", () => {
     expect(events.find((event) => event.type === "executor.version")?.imageDigest).toBe(
       "unpinned: foundry/isolated:dev",
     );
+    expect(runner.count(isImageInspect)).toBe(2);
     expect(runner.count((args) => args[0] === "pull")).toBe(1);
   });
 

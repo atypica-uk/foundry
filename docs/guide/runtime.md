@@ -1067,11 +1067,11 @@ OpenCode release the agent runs:
 { type: "executor.version", executorID, image, imageDigest, opencodeVersion }
 ```
 
-`imageDigest` is the image's first repository digest (for example
-`ghcr.io/atypica-uk/foundry-isolated@sha256:…`); when the image has none, such as
-the locally built development image, it is `unpinned: <image>`. `opencodeVersion`
-is the version the agent reports from its control `/health`, or `"unknown"` when
-it reports none. The event is not emitted when readiness fails, and neither
+`imageDigest` is the image's first repository digest, inspected after any required
+pull (for example `ghcr.io/atypica-uk/foundry-isolated@sha256:…`); when the image
+has none, such as the locally built development image, it is `unpinned: <image>`.
+`opencodeVersion` is the version the agent reports from its control `/health`, or
+`"unknown"` when it reports none. The event is not emitted when readiness fails, and neither
 `imageDigest` nor `opencodeVersion` is ever empty.
 
 Subscriptions are live-only: events emitted before `subscribeExecutor` are not
@@ -1301,8 +1301,9 @@ console.log(result.usage?.totalTokens, result.usage?.reported);
 
 - **Shape and units.** At least one dimension is required; unknown keys,
   non-finite values and out-of-range limits are `INVALID_DESCRIPTOR` before
-  `run.started`. `maxCost` is provider-reported USD and may be `0`. `maxTokens`
-  uses OpenCode's total formula: input + output + reasoning + cache read + cache
+  `run.started`. `maxCost` is in USD, using provider-reported or
+  catalog/declared-price estimated cost, and may be `0`. `maxTokens` uses OpenCode's
+  total formula: input + output + reasoning + cache read + cache
   write. `maxTurns` counts model steps (one provider request each).
   `maxDurationMs` is wall-clock from the start of `stream()`, including host
   preparation and retry backoff.
