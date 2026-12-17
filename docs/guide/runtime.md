@@ -955,6 +955,11 @@ type FoundryEvent =
       to: ConcreteModel;
       error: FoundryError;
     }
+  | {
+      type: "run.usage.unpriced";
+      runID: string;
+      models: Array<{ providerID: string; modelID: string }>;
+    }
   | { type: "text.delta"; text: string }
   | { type: "tool.started"; tool: string; input: Json }
   | { type: "tool.completed"; tool: string; result: { content: string; isError?: boolean } }
@@ -992,6 +997,15 @@ because the session may have changed. A `run.fallback` event is emitted just
 before moving to the next candidate model; it names the failed `from` model, the
 `to` model and the error. Both events can precede `run.started` for a
 prepare-phase failure.
+
+A `run.usage.unpriced` event is emitted when an attempt ends with tokens but
+`usage.costSource` is `"unreported"` — the model reported tokens and no cost, so
+its cost is unknown, not zero. It names the models that attempt used and is
+yielded immediately before that attempt's terminal `run.completed` or
+`run.failed`, so consumers see it before the outcome. An attempt that is retried
+after a token-using step emits its own event, and a later attempt emits one only
+if it too ends unreported. No event is emitted for `"estimated"` or absent cost
+sources, or when the attempt used no tokens.
 
 ### Executor events
 

@@ -931,6 +931,7 @@ export async function createFoundry(
     tracker: AttemptUsageTracker,
     runStartedAt: number,
     runDeadline: RunDeadline | undefined,
+    unpricedModels: Map<string, { providerID: string; modelID: string }>,
     budgetState?: RunBudgetState,
     promptText: string = input.prompt,
   ): AsyncGenerator<FoundryEvent> {
@@ -1191,6 +1192,21 @@ export async function createFoundry(
         if (deadlineStage === "final") installDeadline(FINAL_DEADLINE_MS, "final");
 
         tracker.observe(raw);
+        if (raw.type === "session.step.started") {
+          const model = raw.data?.model;
+          if (typeof model === "object" && model !== null) {
+            const providerID = (model as { providerID?: unknown }).providerID;
+            const modelID = (model as { id?: unknown }).id;
+            if (
+              typeof providerID === "string" &&
+              providerID.length > 0 &&
+              typeof modelID === "string" &&
+              modelID.length > 0
+            ) {
+              unpricedModels.set(`${providerID}/${modelID}`, { providerID, modelID });
+            }
+          }
+        }
         const terminalEvent = raw.type.startsWith("session.execution.");
         const budgetCheck = checkBudget(terminalEvent);
         if (budgetCheck === "hard") break;
@@ -1290,6 +1306,7 @@ export async function createFoundry(
         durationMs: Date.now() - runStartedAt,
       });
     const tried: ConcreteModel[] = [];
+    const unpricedModels = new Map<string, { providerID: string; modelID: string }>();
     let system: RunSystemInstruction | undefined;
     if (input.system !== undefined) {
       try {
@@ -1792,6 +1809,7 @@ export async function createFoundry(
                 const maxRepairs =
                   outputSpec === undefined ? 0 : outputRepairCount(outputSpec);
                 for (;;) {
+                  unpricedModels.clear();
                   for await (const event of runAttempt(
                     runtime,
                     sessionID,
@@ -1800,6 +1818,7 @@ export async function createFoundry(
                     tracker,
                     runStartedAt,
                     runDeadline,
+                    unpricedModels,
                     budgetState,
                     promptText,
                   )) {
@@ -1921,6 +1940,14 @@ export async function createFoundry(
           ) {
             budgetState.tripped = true;
             budgetState.tripUsage = runBudgetUsage();
+          }
+
+          if (runUsage.costSource === "unreported" && unpricedModels.size > 0) {
+            yield {
+              type: "run.usage.unpriced",
+              runID,
+              models: [...unpricedModels.values()],
+            };
           }
 
           if (setupAborted) {

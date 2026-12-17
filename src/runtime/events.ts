@@ -125,6 +125,12 @@ export type FoundryEvent =
       maxRepairs: number;
       message: string;
     }
+  /** A token-using model had no price; its cost is unknown, not free. */
+  | {
+      type: "run.usage.unpriced";
+      runID: string;
+      models: Array<{ providerID: string; modelID: string }>;
+    }
   | { type: "text.delta"; text: string }
   | { type: "tool.started"; tool: string; input: Json }
   | { type: "tool.completed"; tool: string; result: ToolResultLike }
