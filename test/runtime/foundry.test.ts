@@ -2394,7 +2394,7 @@ describe("budgets and usage", () => {
     expect(terminal.result.usage?.costSource).toBeUndefined();
   });
 
-  it("emits run.usage.unpriced for each attempt that used a token-priced model", async () => {
+  it("emits run.usage.unpriced for each attempt that used an unpriced model", async () => {
     const { host, created } = fakeHost({
       createIDs: ["ses_1", "ses_2"],
       behaviors: {
@@ -2457,6 +2457,39 @@ describe("budgets and usage", () => {
       { providerID: "anthropic", modelID: "claude-sonnet-4" },
     ]);
     expect(unpriced[1]?.models).toEqual([{ providerID: "openrouter", modelID: "big" }]);
+  });
+
+  it("does not emit run.usage.unpriced for an attempt whose cost is estimated", async () => {
+    const { host, created } = fakeHost({
+      createIDs: ["ses_1", "ses_2"],
+      behaviors: {
+        ses_1: {
+          script: [
+            { event: stepStarted("ses_1", "vertex", "mystery") },
+            { event: usageEvent("ses_1", 100) },
+            { event: failureEvent("ses_1", transientError) },
+          ],
+        },
+        ses_2: {
+          script: [
+            { event: stepStarted("ses_2") },
+            { event: usageEvent("ses_2", 100, 0, 1) },
+            { event: deltaEvent("ses_2", "ok") },
+          ],
+        },
+      },
+    });
+    const foundry = await makeFoundry(host, { retry });
+
+    const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+    expect(created).toEqual(["ses_1", "ses_2"]);
+    const unpriced = events.filter((event) => event.type === "run.usage.unpriced");
+    const pricedModels = { providerID: "anthropic", modelID: "claude-sonnet-4" };
+    expect(unpriced.every((event) => !event.models.includes(pricedModels))).toBe(true);
+    expect(unpriced.at(0)?.models).toEqual([{ providerID: "vertex", modelID: "mystery" }]);
+    expect(unpriced).toHaveLength(1);
+    expect(events.at(-1)?.type).toBe("run.completed");
   });
 
   it("emits run.usage.unpriced before a terminal run.failed", async () => {

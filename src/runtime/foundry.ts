@@ -1942,7 +1942,8 @@ export async function createFoundry(
             budgetState.tripUsage = runBudgetUsage();
           }
 
-          if (runUsage.costSource === "unreported" && unpricedModels.size > 0) {
+          const attemptCostSource = tracker.snapshot().costSource;
+          if (attemptCostSource === "unreported" && unpricedModels.size > 0) {
             yield {
               type: "run.usage.unpriced",
               runID,
