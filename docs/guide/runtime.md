@@ -1058,6 +1058,20 @@ the image role, control connection and module exports), `agent` and `readiness`:
 `reap` failure is reported but does not fail the boot. Events also reach plugin
 sinks with scope `"executor"`.
 
+After readiness succeeds, one `executor.version` event reports the image and the
+OpenCode release the agent runs:
+
+```ts
+{ type: "executor.version", executorID, image, imageDigest, opencodeVersion }
+```
+
+`imageDigest` is the image's first repository digest (for example
+`ghcr.io/atypica-uk/foundry-isolated@sha256:…`); when the image has none, such as
+the locally built development image, it is `unpinned: <image>`. `opencodeVersion`
+is the version the agent reports from its control `/health`, or `"unknown"` when
+it reports none. The event is not emitted when readiness fails, and neither
+`imageDigest` nor `opencodeVersion` is ever empty.
+
 Subscriptions are live-only: events emitted before `subscribeExecutor` are not
 replayed, a listener error is swallowed and cannot fail the boot, and
 `Foundry.close()` clears the listeners. `control` and `models` are reserved for

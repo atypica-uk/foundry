@@ -325,7 +325,7 @@ function createFakeControl(options: FakeControlOptions = {}) {
     signal: AbortSignal | undefined;
   }> = [];
   const client: ControlClient = {
-    health: async () => {},
+    health: async () => ({}),
     async setCapabilities(sessionID, capabilities, signal) {
       sets.push({ sessionID, capabilities });
       setSignals.push(signal);
@@ -2284,8 +2284,8 @@ describe("executor event subscription", () => {
 
     await foundry.runCommand({ command: "true", directory: workspace });
 
-    expect(seen.some((event) => event.step === "reap")).toBe(true);
-    expect(seen.some((event) => event.step === "agent")).toBe(true);
+    expect(seen.some((event) => "step" in event && event.step === "reap")).toBe(true);
+    expect(seen.some((event) => "step" in event && event.step === "agent")).toBe(true);
     expect(sinkEvents.some((event) => event.scope === "executor")).toBe(true);
     await foundry.close();
   });

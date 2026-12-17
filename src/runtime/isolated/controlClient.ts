@@ -58,7 +58,11 @@ export interface ControlClientOptions {
 
 /** The host surface for capabilities and repository state over the control socket. */
 export interface ControlClient {
-  health(signal?: AbortSignal): Promise<void>;
+  /**
+   * Probes the control socket. Resolves with the OpenCode release the agent
+   * reports, or an empty object when the agent does not report one.
+   */
+  health(signal?: AbortSignal): Promise<{ opencodeVersion?: string }>;
   setCapabilities(
     sessionID: string,
     capabilities: CapabilitySet,
@@ -117,6 +121,14 @@ function responseErrorDetail(response: ControlResponse): string {
     return `: ${detail}`;
   } catch {
     return "";
+  }
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
   }
 }
 
@@ -337,8 +349,12 @@ async function request(
  */
 export function createControlClient(options: ControlClientOptions): ControlClient {
   return {
-    async health(signal?: AbortSignal): Promise<void> {
-      await request(options, "GET", "/health", undefined, signal);
+    async health(signal?: AbortSignal): Promise<{ opencodeVersion?: string }> {
+      const response = await request(options, "GET", "/health", undefined, signal);
+      const parsed = parseJson(response.body);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+      const { opencodeVersion } = parsed as Record<string, unknown>;
+      return typeof opencodeVersion === "string" ? { opencodeVersion } : {};
     },
     async setCapabilities(
       sessionID: string,

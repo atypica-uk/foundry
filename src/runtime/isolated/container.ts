@@ -135,8 +135,14 @@ export interface IsolatedContainer {
   close(): Promise<void>;
 }
 
-/** Probes the control `/health` endpoint as part of readiness. */
-export type ControlProbe = (socketPath: string, controlToken: string) => Promise<void>;
+/**
+ * Probes the control `/health` endpoint as part of readiness, reporting the
+ * OpenCode version the agent advertises when it advertises one.
+ */
+export type ControlProbe = (
+  socketPath: string,
+  controlToken: string,
+) => Promise<{ opencodeVersion?: string } | void>;
 
 /** Timing seams for readiness polling. */
 export interface ReadinessOptions {
@@ -733,23 +739,66 @@ function agentRunArgs(
   ];
 }
 
-async function ensureImage(
+function imageDigest(stdout: string): string | undefined {
+  const parsed = ((): unknown => {
+    try {
+      return JSON.parse(stdout);
+    } catch {
+      return undefined;
+    }
+  })();
+  if (!Array.isArray(parsed)) return undefined;
+  const first: unknown = parsed[0];
+  return typeof first === "string" && first !== "" ? first : undefined;
+}
+
+async function inspectImage(
   runner: ContainerRunner,
-  pullRunner: ContainerRunner,
   image: string,
-  pull: boolean,
-  defaultImage: boolean,
-): Promise<void> {
+): Promise<string | undefined> {
   let result: ContainerRunResult;
   try {
-    result = await runner(["image", "inspect", image]);
+    result = await runner(["image", "inspect", "--format", "{{json .RepoDigests}}", image]);
   } catch (error) {
     throw bootFailed(
       `Failed to inspect the container image: ${error instanceof Error ? error.message : String(error)}`,
       error,
     );
   }
-  if (result.code === 0) return;
+  return result.code === 0 ? imageDigest(result.stdout) : undefined;
+}
+
+async function hasImage(runner: ContainerRunner, image: string): Promise<boolean> {
+  try {
+    const result = await runner(["image", "inspect", image]);
+    return result.code === 0;
+  } catch (error) {
+    throw bootFailed(
+      `Failed to inspect the container image: ${error instanceof Error ? error.message : String(error)}`,
+      error,
+    );
+  }
+}
+
+async function ensureImage(
+  runner: ContainerRunner,
+  pullRunner: ContainerRunner,
+  image: string,
+  pull: boolean,
+  defaultImage: boolean,
+): Promise<string | undefined> {
+  let digest: string | undefined;
+  try {
+    digest = await inspectImage(runner, image);
+  } catch (error) {
+    throw bootFailed(
+      `Failed to inspect the container image: ${error instanceof Error ? error.message : String(error)}`,
+      error,
+    );
+  }
+  if (digest !== undefined) return digest;
+  const present = await hasImage(runner, image);
+  if (present) return undefined;
   if (!defaultImage || !pull) {
     const reason = defaultImage
       ? "pull is disabled; set runtime.pull to true or pull it manually"
@@ -770,6 +819,7 @@ async function ensureImage(
       `Failed to pull the container image "${image}": ${pulled.stderr.trim() || `exit code ${pulled.code}`}`,
     );
   }
+  return undefined;
 }
 
 /**
@@ -813,7 +863,7 @@ function unwrapError(error: unknown): string {
 function readinessFailure(
   client: ReadinessClient,
   manifest: AgentManifest,
-  controlProbe?: () => Promise<void>,
+  controlProbe?: () => Promise<{ opencodeVersion?: string } | void>,
 ): Promise<string | undefined> {
   const control =
     controlProbe === undefined
@@ -872,14 +922,13 @@ function readinessFailure(
 const defaultSleep = (milliseconds: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, milliseconds));
 
-const defaultControlProbe: ControlProbe = async (socketPath, controlToken) => {
-  await createControlClient({
+const defaultControlProbe: ControlProbe = async (socketPath, controlToken) =>
+  createControlClient({
     controlSocketPath: socketPath,
     controlToken,
     timeoutMs: CONTROL_PROBE_TIMEOUT_MS,
     handshakeTimeoutMs: CONTROL_PROBE_TIMEOUT_MS,
   }).health();
-};
 
 async function waitForProxySocket(
   socketPath: string,
@@ -905,7 +954,7 @@ function probeWithDeadline(
   manifest: AgentManifest,
   deadline: number,
   now: () => number,
-  controlProbe?: () => Promise<void>,
+  controlProbe?: () => Promise<{ opencodeVersion?: string } | void>,
 ): Promise<string | undefined> {
   const remaining = deadline - now();
   if (remaining <= 0) return Promise.resolve(READINESS_TIMEOUT_MESSAGE);
@@ -932,7 +981,7 @@ export async function waitForReadiness(
   client: ReadinessClient,
   manifest: AgentManifest,
   options: ReadinessOptions = {},
-  controlProbe?: () => Promise<void>,
+  controlProbe?: () => Promise<{ opencodeVersion?: string } | void>,
 ): Promise<void> {
   const intervalMs = options.intervalMs ?? READINESS_INTERVAL_MS;
   const timeoutMs = options.timeoutMs ?? READINESS_TIMEOUT_MS;
@@ -1031,6 +1080,7 @@ export async function startContainerSet(
   let networkCreated = false;
   let removeSignals: (() => void) | undefined;
   let startupComplete = false;
+  let imageDigestValue: string | undefined;
   let markStartupComplete: () => void = () => undefined;
   const startupDone = new Promise<void>((resolve) => {
     markStartupComplete = resolve;
@@ -1124,15 +1174,15 @@ export async function startContainerSet(
 
     writeFileSync(envFile, generateProxyEnvironment(resolved), { mode: 0o600 });
 
-    await runStep("image", () =>
-      ensureImage(
+    await runStep("image", async () => {
+      imageDigestValue = await ensureImage(
         runner,
         pullRunner,
         resolved.image,
         resolved.pull,
         resolved.defaultImage,
-      ),
-    );
+      );
+    });
     await runStep("network", async () => {
       await mustRun(
         runner,
@@ -1212,12 +1262,27 @@ export async function startContainerSet(
     finishStartup();
 
     const waitReady = async (client: ReadinessClient): Promise<void> => {
+      const probe = (): ReturnType<ControlProbe> =>
+        controlProbe(controlSocketPath, resolved.controlToken);
+      let reportedVersion: string | undefined;
+      const reportingProbe = async (): Promise<{ opencodeVersion?: string } | void> => {
+        const health = await probe();
+        reportedVersion = health?.opencodeVersion;
+        return health;
+      };
       try {
         await runStep("readiness", () =>
-          waitForReadiness(client, manifest, options.readiness, () =>
-            controlProbe(controlSocketPath, resolved.controlToken),
-          ),
+          waitForReadiness(client, manifest, options.readiness, reportingProbe),
         );
+        if (options.onEvent === undefined) return;
+        options.onEvent({
+          type: "executor.version",
+          executorID: resolved.instanceID,
+          image: resolved.image,
+          imageDigest: imageDigestValue ?? `unpinned: ${resolved.image}`,
+          opencodeVersion:
+            reportedVersion === undefined || reportedVersion === "" ? "unknown" : reportedVersion,
+        });
       } catch (error) {
         await close();
         throw error;
