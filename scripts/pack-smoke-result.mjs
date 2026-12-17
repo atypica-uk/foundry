@@ -19,6 +19,12 @@ export function selectPackResult(packed) {
       entry !== null &&
       typeof entry.filename === "string" &&
       entry.filename !== "" &&
-      Array.isArray(entry.files),
+      Array.isArray(entry.files) &&
+      entry.files.every(
+        (file) =>
+          typeof file === "object" &&
+          file !== null &&
+          typeof file.path === "string",
+      ),
   );
 }

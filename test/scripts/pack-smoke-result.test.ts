@@ -37,6 +37,9 @@ describe("pack-smoke npm pack result normalization", () => {
       { pkg: "string" },
       { pkg: { filename: 7, files: [] } },
       { pkg: { filename: "missing-files.tgz", files: null } },
+      { pkg: { filename: "null-file.tgz", files: [null] } },
+      { pkg: { filename: "bad-file.tgz", files: [{}] } },
+      { pkg: { filename: "bad-path.tgz", files: [{ path: 7 }] } },
       [{ filename: "", files: [] }],
     ]) {
       expect(selectPackResult(value), JSON.stringify(value)).toBeUndefined();
