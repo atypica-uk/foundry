@@ -752,10 +752,12 @@ function imageDigest(stdout: string): string | undefined {
   return typeof first === "string" && first !== "" ? first : undefined;
 }
 
-async function inspectImage(
-  runner: ContainerRunner,
-  image: string,
-): Promise<string | undefined> {
+interface ImageInspection {
+  present: boolean;
+  digest: string | undefined;
+}
+
+async function inspectImage(runner: ContainerRunner, image: string): Promise<ImageInspection> {
   let result: ContainerRunResult;
   try {
     result = await runner(["image", "inspect", "--format", "{{json .RepoDigests}}", image]);
@@ -765,19 +767,8 @@ async function inspectImage(
       error,
     );
   }
-  return result.code === 0 ? imageDigest(result.stdout) : undefined;
-}
-
-async function hasImage(runner: ContainerRunner, image: string): Promise<boolean> {
-  try {
-    const result = await runner(["image", "inspect", image]);
-    return result.code === 0;
-  } catch (error) {
-    throw bootFailed(
-      `Failed to inspect the container image: ${error instanceof Error ? error.message : String(error)}`,
-      error,
-    );
-  }
+  if (result.code !== 0) return { present: false, digest: undefined };
+  return { present: true, digest: imageDigest(result.stdout) };
 }
 
 async function ensureImage(
@@ -787,18 +778,8 @@ async function ensureImage(
   pull: boolean,
   defaultImage: boolean,
 ): Promise<string | undefined> {
-  let digest: string | undefined;
-  try {
-    digest = await inspectImage(runner, image);
-  } catch (error) {
-    throw bootFailed(
-      `Failed to inspect the container image: ${error instanceof Error ? error.message : String(error)}`,
-      error,
-    );
-  }
-  if (digest !== undefined) return digest;
-  const present = await hasImage(runner, image);
-  if (present) return undefined;
+  const inspection = await inspectImage(runner, image);
+  if (inspection.present) return inspection.digest;
   if (!defaultImage || !pull) {
     const reason = defaultImage
       ? "pull is disabled; set runtime.pull to true or pull it manually"

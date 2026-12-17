@@ -167,9 +167,14 @@ class RecordingRunner {
   }
 }
 
-/** The `docker image inspect` existence check, as opposed to the digest query. */
+/**
+ * Any `docker image inspect` invocation, digest query included.
+ *
+ * Boot uses a single image inspect: its exit code proves presence and its
+ * stdout carries the digest.
+ */
 function isImageInspect(args: readonly string[]): boolean {
-  return args[0] === "image" && args[1] === "inspect" && !args.includes("--format");
+  return args[0] === "image" && args[1] === "inspect";
 }
 
 function valuesAfter(args: readonly string[], flag: string): string[] {
@@ -292,8 +297,8 @@ describe("startContainerSet", () => {
       "{{json .RepoDigests}}",
       resolved.image,
     ]);
-    expect(isImageInspect(runner.calls[1]!.args)).toBe(true);
-    expect(runner.calls[2]!.args).toEqual([
+    expect(runner.count(isImageInspect)).toBe(1);
+    expect(runner.calls[1]!.args).toEqual([
       "network",
       "create",
       "--label",
@@ -343,7 +348,7 @@ describe("startContainerSet", () => {
       resolved.image,
     ]);
 
-    expect(runner.calls[4]!.args).toEqual([
+    expect(runner.calls[3]!.args).toEqual([
       "inspect",
       "--format",
       "{{.State.Running}}",
@@ -2246,7 +2251,7 @@ describe("executor.version events", () => {
 
   it("emits one executor.version event after readiness with the image digest", async () => {
     const events: ExecutorEvent[] = [];
-    const { container } = await startWith(
+    const { runner, container } = await startWith(
       repoDigests('["foundry/isolated@sha256:abc"]'),
       makeResolved(),
       (event) => events.push(event),
@@ -2268,12 +2273,14 @@ describe("executor.version events", () => {
     expect(events.map((event) => event.type).indexOf("executor.version")).toBe(
       events.map((event) => event.type).lastIndexOf("executor.step.completed") + 1,
     );
+    expect(runner.count(isImageInspect)).toBe(1);
+    expect(runner.count((args) => args[0] === "pull")).toBe(0);
   });
 
   it("reports unpinned when the image has no digest", async () => {
     const events: ExecutorEvent[] = [];
     const resolved = makeResolved({ image: "foundry/isolated:dev" });
-    const { container } = await startWith(repoDigests("null"), resolved, (event) =>
+    const { runner, container } = await startWith(repoDigests("null"), resolved, (event) =>
       events.push(event),
     );
 
@@ -2283,7 +2290,32 @@ describe("executor.version events", () => {
     expect(events.find((event) => event.type === "executor.version")).toMatchObject({
       imageDigest: "unpinned: foundry/isolated:dev",
     });
+    expect(runner.count(isImageInspect)).toBe(1);
+    expect(runner.count((args) => args[0] === "pull")).toBe(0);
   });
+
+  it.each([["null"], ["[]"]])(
+    "treats an exit-zero %s digest query as a present image with one inspect",
+    async (body) => {
+      const events: ExecutorEvent[] = [];
+      const { runner, container } = await startWith(repoDigests(body), makeResolved(), (event) =>
+        events.push(event),
+      );
+
+      await expect(container.waitReady(makeClient())).resolves.toBeUndefined();
+      await container.close();
+
+      expect(runner.count(isImageInspect)).toBe(1);
+      expect(
+        runner.count((args) => args.includes("--format") && args.includes("{{json .RepoDigests}}")),
+      ).toBe(1);
+      expect(runner.count((args) => args[0] === "pull")).toBe(0);
+      expect(events.find((event) => event.type === "executor.version")).toMatchObject({
+        image: "foundry/isolated:dev",
+        imageDigest: "unpinned: foundry/isolated:dev",
+      });
+    },
+  );
 
   it.each([["[]"], ['""'], ["not json"]])(
     "reports unpinned for a %s digest list",
@@ -2308,6 +2340,7 @@ describe("executor.version events", () => {
     await container.close();
 
     expect(runner.count((args) => args.includes("{{json .RepoDigests}}"))).toBe(1);
+    expect(runner.count(isImageInspect)).toBe(1);
   });
 
   it("reports unknown when the control health probe has no version", async () => {
