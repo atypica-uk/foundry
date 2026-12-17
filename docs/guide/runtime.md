@@ -1276,6 +1276,7 @@ interface RunUsage {
   cacheWriteTokens?: number;
   totalTokens?: number;
   cost: number;
+  costSource?: CostSource;
   turns?: number;
   durationMs?: number;
   model?: ConcreteModel;
@@ -1335,10 +1336,12 @@ console.log(result.usage?.totalTokens, result.usage?.reported);
 - **Caller abort wins.** If `input.signal` is aborted, the run reports
   `status: "aborted"`, not `BUDGET_EXCEEDED`. Budget stops are failures.
 - **Unreported usage.** `reported: true` means a usage source delivered values,
-  even if they are zero. With `reported: false`, positive cost and token limits
-  cannot constrain the provider; `maxCost: 0` still trips at zero recorded
-  usage, and turn and duration budgets still work. This is recorded honestly
-  rather than treated as enforcement.
+  even if they are zero. A token-using attempt with zero reported cost is
+  `costSource: "unreported"`: `maxCost` does not trip on that unknown cost
+  (except `maxCost: 0`, which still refuses), and `run.usage.unpriced` names the
+  models. With `reported: false`, positive token limits cannot constrain the
+  provider; turn and duration budgets still work. See [Unknown-cost
+  policy](#unknown-cost-policy).
 - **Accounting boundary.** Usage includes the primary session and, when the host
   exposes a session list, all descendant/subagent sessions recursively. Embedded
   and client mode therefore count `task`/`subagent` spend against the run and
