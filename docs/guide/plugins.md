@@ -285,7 +285,7 @@ export async function run(input, context) {
   runtime without starting an agent or proxy container, enforces the same bounds,
   deadlines, cancellation, credentials and egress, and counts sidecar bytes in
   `RunUsage.brokerEgressBytes` (aggregated into workflow usage too). See
-  [Host-executed tool steps](workflows.md#host-executed-tool-steps).
+  [Workflow tool steps](workflows.md#workflow-tool-steps).
 - Calls count in `RunUsage.tools` like any other tool. `RunUsage.brokerEgressBytes`
   is optional additive accounting; budgets do not gain a byte dimension.
 - `runtime.broker.mode: "host"` is the explicit v1 compatibility escape hatch for
@@ -294,9 +294,12 @@ export async function run(input, context) {
   or hard cancellation. It is rejected outside isolated mode, and is scheduled
   for removal before 1.0 (FUP-27). Existing `apiVersion: 1` descriptors remain
   valid, but changing the isolated default to sidecar is a documented breaking
-  pre-1.0 behavior change with first-party plugin sidecar bundles as companion
-  migrations. Sidecar handlers receive no generic host callback bridge; required
-  policy/audit hooks need a narrowly typed declarative design (FUP-28).
+  pre-1.0 behavior change. First-party companion bundles are published in
+  `@atypica/foundry-plugin-http-get@0.2.0` and
+  `@atypica/foundry-plugin-github@0.2.0`; configurations that rely on their
+  host-only policy/audit callbacks still select host mode until FUP-28. Sidecar
+  handlers receive no generic host callback bridge; required policy/audit hooks
+  need a narrowly typed declarative design (FUP-28).
 
 The agent-facing broker starts only when at least one brokered tool is
 configured. Its `broker.sock` and `broker-token` are per-instance; the token is
@@ -330,29 +333,36 @@ plugins: [
 ];
 ```
 
-The current host-mode plugin supports GET and HEAD only, requires exact
-hostnames (no wildcards or non-standard ports), refuses credentials in URLs,
-resolves and rejects private/loopback/link-local/reserved addresses before every
-request, re-checks redirects against the allowlist, and returns bounded textual
-responses. Binary content is refused. Existing releases use an `execute` handler
-and therefore require `runtime.broker.mode: "host"` until a sidecar bundle is
-published; in sidecar mode the core relay enforces the declared egress policy
-and bounds.
+Version 0.2.0 ships a self-contained sidecar bundle and runs in the default
+isolated sidecar mode, requiring `@atypica/foundry` ^0.2.17. It supports GET and
+HEAD only, requires exact hostnames (no wildcards or non-standard ports), refuses
+credentials in URLs, re-checks redirects against the allowlist, and returns
+bounded textual responses; binary content is refused. Sidecar mode is HTTPS-only
+because declared egress origins are HTTPS, and the host-owned egress relay
+enforces exact origins/methods, SSRF/DNS pinning, TLS/SNI validation and
+`maxEgressBytes` (at least 1 MiB, raised with `maxBytes`). Host compatibility
+mode still accepts HTTP(S) and retains the handler's preflight DNS lookup and
+rebinding residual.
 
-In host mode, `authorize(request, context)` can narrow hosts per agent or stage
-after the exact host allowlist check and before DNS resolution or fetch on every
-redirect hop, receiving `BrokeredToolContext` (`agentID`, `sessionID`, `runID`,
-`callID`, `signal`) and failing closed unless it returns `true`. `audit(entry)`
-receives the same call attribution plus method, final URL and host, status,
-duration, response bytes, redirect count, policy decision and a short error
-label, never response bodies. Sidecar handlers do not receive arbitrary host
-callbacks; serialize policy into `options` or wait for a narrowly typed
-declarative hook design (FUP-28).
+`authorize(request, context)` and `audit(entry)` are host-process callbacks and
+host-mode only. Configuring either omits the sidecar descriptor fail-closed so
+the plugin cannot silently drop its policy or audit logic; select
+`runtime.broker.mode: "host"` for callback-based configurations until a narrowly
+typed declarative hook is designed (FUP-28). In host mode,
+`authorize(request, context)` can narrow hosts per agent or stage after the
+exact host allowlist check and before DNS resolution or fetch on every redirect
+hop, receiving `BrokeredToolContext` (`agentID`, `sessionID`, `runID`, `callID`,
+`signal`) and failing closed unless it returns `true`. `audit(entry)` receives
+the same call attribution plus method, final URL and host, status, duration,
+response bytes, redirect count, policy decision and a short error label, never
+response bodies. Sidecar handlers do not receive arbitrary host callbacks;
+serialize policy into `options` or wait for a narrowly typed declarative hook
+design (FUP-28).
 
 ## First-party GitHub API tools
 
 [`@atypica/foundry-plugin-github`](https://github.com/atypica-uk/foundry-plugins/tree/main/packages/github)
-adds a host-side `github_api` brokered tool for isolated agents:
+adds a `github_api` brokered tool for isolated agents:
 
 ```sh
 npm install @atypica/foundry-plugin-github
@@ -371,28 +381,41 @@ plugins: [
 ];
 ```
 
-The token stays in host memory (or a host-mode handler) and the agent container
-remains on `--network none`. Existing host-mode releases require
-`runtime.broker.mode: "host"` until a sidecar bundle is published; sidecar
-handlers receive only the declaring tool's credential map for that call. `token` accepts a static string or a refreshing `{ getToken }`
-source, and defaults to `GITHUB_TOKEN`. Reads are enabled by default for a fixed
-path allowlist on `api.github.com`: repositories, pull requests, issues,
-comments, reviews, files, commits, checks, contents, trees, labels, branches,
-actions runs, the authenticated user and search. `per_page` is capped at 100
-and each response is bounded.
+Version 0.2.0 ships a self-contained sidecar bundle and runs in the default
+isolated sidecar mode, requiring `@atypica/foundry` ^0.2.17. The token is
+declared as a host-resolved `sidecar.credentials.GITHUB_TOKEN` value and stays
+only in host and per-call worker memory; the agent container remains on
+`--network none`, and sidecar handlers receive only the declaring tool's
+credential map for that call. `token` accepts a static string or a refreshing
+`{ getToken }` source, and defaults to `GITHUB_TOKEN`; sidecar mode resolves and
+refreshes it in Foundry's in-memory sidecar credential store. The fixed
+`api.github.com` origin, enabled write methods, TLS/SNI validation and
+`maxEgressBytes` (at least 1 MiB, raised with `maxBytes`) are enforced by the
+host egress relay. Reads are enabled by default for a fixed path allowlist on
+`api.github.com`: repositories, pull requests, issues, comments, reviews, files,
+commits, checks, contents, trees, labels, branches, actions runs, the
+authenticated user and search. `per_page` is capped at 100 and each response is
+bounded.
 
 Writes are disabled unless named in `writes.allow`:
 `create_issue`, `update_issue`, `create_issue_comment`,
 `create_pull_request_review`, `add_labels`, `set_labels` and `remove_label`.
-`policy(request, context)` evaluates every read and write before
-`writes.authorize` or any upstream call, receiving canonical request details
-and the Foundry `BrokeredToolContext`; only an exact `true` allows and any other
-return or throw denies fail-closed. `writes.authorize(request, context)` can
-deny an enabled write before it reaches GitHub. `audit(entry)` receives
-run/session/agent/call attribution, method, path, status, duration, operation,
-authorization and policy decisions, and byte counts, but never the token or
-request/response bodies. Absolute URLs, non-GitHub hosts, redirects, oversized
-responses, timeouts and rate limits fail closed as tool errors.
+
+`policy(request, context)`, `writes.authorize(request, context)` and
+`audit(entry)` are host-process callbacks and host-mode only. Configuring any of
+them omits the sidecar descriptor fail-closed so the plugin cannot silently lose
+policy, authorization or audit logic; select `runtime.broker.mode: "host"` for
+callback-based configurations until a narrowly typed declarative hook is
+designed (FUP-28). In host mode, `policy(request, context)` evaluates every read
+and write before `writes.authorize` or any upstream call, receiving canonical
+request details and the Foundry `BrokeredToolContext`; only an exact `true`
+allows and any other return or throw denies fail-closed.
+`writes.authorize(request, context)` can deny an enabled write before it reaches
+GitHub. `audit(entry)` receives run/session/agent/call attribution, method,
+path, status, duration, operation, authorization and policy decisions, and byte
+counts, but never the token or request/response bodies. Absolute URLs,
+non-GitHub hosts, redirects, oversized responses, timeouts and rate limits fail
+closed as tool errors.
 
 Agents must declare `github_api` in `tools`. The tool returns a JSON envelope
 with `status`, `data`, an optional `next` path and rate-limit headers. Treat

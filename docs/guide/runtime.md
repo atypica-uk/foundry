@@ -422,10 +422,12 @@ execute-only handlers run in the host process only with the explicit
   `egress`, `maxEgressBytes` or hard cancellation and is removed before 1.0
   (FUP-27). Sidecar handlers have no generic host callback bridge; declarative
   policy hooks are a separate focused design (FUP-28). Changing the default to
-  sidecar is a breaking pre-1.0 change for execute-only plugins; publish sidecar
-  bundles or opt into host mode during migration. `runtime.broker` is rejected
-  in embedded and client modes, and custom images must include the broker role
-  (`FOUNDRY_ROLE=broker`).
+  sidecar is a breaking pre-1.0 change for execute-only plugins; first-party
+  `@atypica/foundry-plugin-http-get@0.2.0` and
+  `@atypica/foundry-plugin-github@0.2.0` ship sidecar bundles, while callbacks
+  in those plugins still require explicit host mode until FUP-28. `runtime.broker`
+  is rejected in embedded and client modes, and custom images must include the
+  broker role (`FOUNDRY_ROLE=broker`).
 
 See the [plugins guide](plugins.md#brokered-tools) for the declaration shape and
 the [threat model](../security/threat-model.md#t18-brokered-tools-isolated) for

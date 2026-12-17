@@ -640,10 +640,14 @@ Residual risks to document:
   `maxEgressBytes` are not enforced, cancellation is cooperative, and a handler
   that ignores `signal` can keep running after the call fails. It is an explicit
   pre-migration compatibility path and is removed before 1.0 (FUP-27).
-- First-party `http_get` and GitHub host-mode plugins retain their own allowlist,
-  SSRF, redirect, policy/audit and credential logic until sidecar bundles are
-  published. Sidecar handlers have no generic host callback bridge; a narrowly
-  typed declarative hook would require a separate design (FUP-28).
+- First-party `@atypica/foundry-plugin-http-get@0.2.0` and
+  `@atypica/foundry-plugin-github@0.2.0` ship sidecar bundles for default
+  isolated mode; the host relay enforces their egress and the host credential
+  store resolves the GitHub token. Their host-only policy/audit callbacks
+  (`authorize`, `policy`, `writes.authorize`, `audit`) omit the sidecar
+  descriptor fail-closed and require host compatibility mode until a narrowly
+  typed declarative hook is designed (FUP-28). Host-mode packages remain
+  trusted host code.
 
 **Today:** sidecar mode is the isolated default and closes FUP-24; treat
 brokered tools as intentional egress capabilities, give them the narrowest
