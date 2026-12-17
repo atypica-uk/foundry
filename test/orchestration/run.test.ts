@@ -2367,6 +2367,35 @@ describe("streamWorkflow budgets and usage", () => {
     expect(result.usage?.costSource).toBe("unreported");
   });
 
+  it("fails maxCost when a step reports a cost above the limit", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [step("a", "agent-a", "one"), step("b", "agent-b", "two")],
+    });
+    const { foundry, prompts } = fakeFoundry({
+      "agent-a": completedWithUsage(
+        "A",
+        usageWith(100, 0, { cost: 0.02, costSource: "estimated" }),
+      ),
+      "agent-b": completedWithUsage("B", usageWith(100, 0)),
+    });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, {
+      prompt: "go",
+      budget: { maxCost: 0.01 },
+    })) {
+      events.push(event);
+    }
+
+    const stepFailure = events.find((event) => event.type === "step.failed");
+    if (stepFailure?.type !== "step.failed") throw new Error("expected step.failed");
+    expect(stepFailure.error.code).toBe("BUDGET_EXCEEDED");
+    expect(stepFailure.error.details).toMatchObject({ dimension: "maxCost" });
+    expect(prompts["agent-b"]).toBeUndefined();
+    expect(events.at(-1)?.type).toBe("workflow.failed");
+  });
+
   it("omits costSource from workflow usage when no step reports one", async () => {
     const workflow = defineWorkflow({
       id: "w",

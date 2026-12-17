@@ -2692,6 +2692,7 @@ describe("createFoundry pricing onUnknownCost", () => {
               pricing: { input: 3, output: 15 },
             },
           ],
+          openai: [{ id: "gpt-4o", contextWindow: 128_000, maxOutputTokens: 16_384 }],
         },
       },
     });
@@ -2712,6 +2713,45 @@ describe("createFoundry pricing onUnknownCost", () => {
     expect(error.message).toContain("openai/gpt-4o");
     expect(error.message).not.toContain("anthropic/claude-sonnet-4");
     expect(calls).toEqual([]);
+  });
+
+  it("accepts a per-run override the route prices outside every policy tier", async () => {
+    const { host, calls } = fakeHost();
+    const foundry = await makeFoundry(host, {
+      modelPolicy: singleModelPolicy,
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: { credentials: { anthropic: "test-key" } },
+        pricing: { onUnknownCost: "fail" },
+        modelMetadata: {
+          anthropic: [
+            {
+              id: "claude-sonnet-4",
+              contextWindow: 200_000,
+              maxOutputTokens: 8_192,
+              pricing: { input: 3, output: 15 },
+            },
+            {
+              id: "claude-opus-4-5",
+              contextWindow: 200_000,
+              maxOutputTokens: 8_192,
+              pricing: { input: 15, output: 75 },
+            },
+          ],
+        },
+      },
+    });
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        model: { providerID: "anthropic", modelID: "claude-opus-4-5" },
+      }),
+    );
+
+    expect(events.some((event) => event.type === "run.failed")).toBe(false);
+    expect(calls).toContain("prompt");
   });
 
   it("accepts an aliased model whose route declares its price", async () => {

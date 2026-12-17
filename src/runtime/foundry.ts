@@ -1325,6 +1325,11 @@ export async function createFoundry(
         attempts: runAttempts,
         durationMs: Date.now() - runStartedAt,
       });
+    const failRun = (error: FoundryError): FoundryEvent => ({
+      type: "run.failed",
+      error,
+      usage: terminalUsage(),
+    });
     const tried: ConcreteModel[] = [];
     const unpricedModels = new Map<string, { providerID: string; modelID: string }>();
     let system: RunSystemInstruction | undefined;
@@ -1332,11 +1337,7 @@ export async function createFoundry(
       try {
         system = validateRunSystem(input.system);
       } catch (error) {
-        yield {
-          type: "run.failed",
-          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid system instruction"),
-          usage: terminalUsage(),
-        };
+        yield failRun(normalizeError(error, "INVALID_DESCRIPTOR", "Invalid system instruction"));
         return;
       }
     }
@@ -1345,11 +1346,7 @@ export async function createFoundry(
       try {
         outputSpec = validateStructuredOutput(input.output);
       } catch (error) {
-        yield {
-          type: "run.failed",
-          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid structured output"),
-          usage: terminalUsage(),
-        };
+        yield failRun(normalizeError(error, "INVALID_DESCRIPTOR", "Invalid structured output"));
         return;
       }
     }
@@ -1358,11 +1355,7 @@ export async function createFoundry(
       try {
         budget = validateBudget(input.budget);
       } catch (error) {
-        yield {
-          type: "run.failed",
-          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid budget"),
-          usage: terminalUsage(),
-        };
+        yield failRun(normalizeError(error, "INVALID_DESCRIPTOR", "Invalid budget"));
         return;
       }
     }
@@ -1396,11 +1389,7 @@ export async function createFoundry(
       try {
         validateCapabilities(input.capabilities, { knownTools: brokeredToolNames });
       } catch (error) {
-        yield {
-          type: "run.failed",
-          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid capability set"),
-          usage: terminalUsage(),
-        };
+        yield failRun(normalizeError(error, "INVALID_DESCRIPTOR", "Invalid capability set"));
         return;
       }
     }
@@ -1409,11 +1398,7 @@ export async function createFoundry(
       try {
         capture = validateRepoCapture(input.capture);
       } catch (error) {
-        yield {
-          type: "run.failed",
-          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid repository capture"),
-          usage: terminalUsage(),
-        };
+        yield failRun(normalizeError(error, "INVALID_DESCRIPTOR", "Invalid repository capture"));
         return;
       }
     }
@@ -1421,11 +1406,7 @@ export async function createFoundry(
     if (input.model !== undefined) {
       const parsed = modelRefSchema.safeParse(input.model);
       if (!parsed.success) {
-        yield {
-          type: "run.failed",
-          error: fromZodError(parsed.error, "INVALID_DESCRIPTOR", "Invalid model override"),
-          usage: terminalUsage(),
-        };
+        yield failRun(fromZodError(parsed.error, "INVALID_DESCRIPTOR", "Invalid model override"));
         return;
       }
       modelRef = parsed.data;
@@ -1434,11 +1415,7 @@ export async function createFoundry(
     try {
       models = resolveModels(modelRef, plan.policy, plan.modelSets);
     } catch (error) {
-      yield {
-        type: "run.failed",
-        error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid model reference"),
-        usage: terminalUsage(),
-      };
+      yield failRun(normalizeError(error, "INVALID_DESCRIPTOR", "Invalid model reference"));
       return;
     }
     if (models.length === 0) {
@@ -1454,23 +1431,20 @@ export async function createFoundry(
     }
     const requestedDirectory = input.directory ?? process.cwd();
     if (isolated !== undefined && isolated.pricing.onUnknownCost === "fail") {
-      const { resolved: checked, manifest } = ensureIsolatedDeps();
-      const declared = declaredPriceModels(checked, manifest);
+      const declared = declaredPriceModels(ensureIsolatedDeps().resolved);
       const unpriced = models
         .map((model) => `${model.providerID}/${model.modelID}`)
         .filter((id) => !declared.has(id));
       if (unpriced.length > 0) {
-        yield {
-          type: "run.failed",
-          error: new FoundryError({
+        yield failRun(
+          new FoundryError({
             code: "INVALID_DESCRIPTOR",
             message: `Model(s) without a declared price: ${unpriced.join(
               ", ",
             )}; add pricing to the provider route or set runtime.pricing.onUnknownCost to "warn"`,
             details: { unpriced },
           }),
-          usage: terminalUsage(),
-        };
+        );
         return;
       }
     }
@@ -1498,11 +1472,7 @@ export async function createFoundry(
         );
         capabilities = hasCapabilities(mapped) ? mapped : undefined;
       } catch (error) {
-        yield {
-          type: "run.failed",
-          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid isolated run input"),
-          usage: terminalUsage(),
-        };
+        yield failRun(normalizeError(error, "INVALID_DESCRIPTOR", "Invalid isolated run input"));
         return;
       }
     }

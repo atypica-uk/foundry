@@ -1094,18 +1094,47 @@ describe("resolveIsolatedConfig", () => {
       [],
       [explicit, canonicalOnly],
     );
-    const manifest = buildManifest(policy, agents);
 
-    const set = declaredPriceModels(resolved, manifest);
+    const set = declaredPriceModels(resolved);
     expect(set.has("vertex/claude-sonnet-5-5")).toBe(true);
+    expect(set.has("vertex/sonnet")).toBe(true);
     expect(set.has("vertex/gemini-flash")).toBe(false);
     expect(set.has("vertex-local/claude-sonnet-5-5")).toBe(false);
+  });
 
-    const aliasedManifest = buildManifest(
-      { ...policy, tiers: { ...policy.tiers, fast: { providerID: "vertex", modelID: "sonnet" } } },
-      agents,
-    );
-    expect(declaredPriceModels(resolved, aliasedManifest).has("vertex/sonnet")).toBe(true);
+  it("declares a priced model that no policy tier or agent selects", () => {
+    const route: ProviderRoute = {
+      providerID: "vertex",
+      baseURL: "https://vertex.test/v1",
+      modelPaths: ["/v1/models/*"],
+      auth: { type: "bearer" },
+      credential: "vertex-key",
+      models: [
+        {
+          id: "claude-sonnet-5-5",
+          contextWindow: 200_000,
+          maxOutputTokens: 8_192,
+          pricing: { input: 3, output: 15 },
+        },
+        {
+          id: "claude-opus-4-5",
+          contextWindow: 200_000,
+          maxOutputTokens: 8_192,
+          pricing: { input: 15, output: 75 },
+        },
+      ],
+    };
+    const policy = {
+      tiers: {
+        fast: { providerID: "vertex", modelID: "claude-sonnet-5-5" },
+        balanced: { providerID: "vertex", modelID: "claude-sonnet-5-5" },
+        powerful: { providerID: "vertex", modelID: "claude-sonnet-5-5" },
+      },
+      defaultTier: "balanced" as const,
+    };
+
+    const resolved = resolveIsolatedConfig(options(), policy, agents, [], [route]);
+    expect(declaredPriceModels(resolved).has("vertex/claude-opus-4-5")).toBe(true);
   });
 
   it("requires metadata for every used model on a plugin route", () => {

@@ -157,22 +157,21 @@ function metadataLookup(
 
 /**
  * The models whose route declares explicit pricing, keyed `"providerID/modelID"`.
- * A `canonical`-only route is absent: its price comes from the catalog, which
- * this host cannot see.
+ *
+ * A route's declared pricing is authoritative whether or not a manifest selects
+ * the model: per-run overrides never reach the manifest, so a priced model is
+ * declared even when no policy tier or agent references it. A `canonical`-only
+ * route contributes nothing: its price comes from the catalog, which this host
+ * cannot see.
  */
-export function declaredPriceModels(
-  resolved: ResolvedIsolatedConfig,
-  manifest: AgentManifest,
-): Set<string> {
+export function declaredPriceModels(resolved: ResolvedIsolatedConfig): Set<string> {
   const declared = new Set<string>();
   for (const [providerID, route] of Object.entries(resolved.routes)) {
     if (route.canonical !== undefined) continue;
     for (const metadata of Object.values(route.models ?? {})) {
       if (metadata.pricing === undefined) continue;
       for (const modelID of [metadata.id, ...(metadata.aliases ?? [])]) {
-        if ((manifest.models[providerID] ?? []).includes(modelID)) {
-          declared.add(`${providerID}/${modelID}`);
-        }
+        declared.add(`${providerID}/${modelID}`);
       }
     }
   }
