@@ -9,6 +9,9 @@ RUN apt-get update \
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 
+RUN node -e "const { readFileSync, writeFileSync } = require('node:fs'); const { join } = require('node:path'); const manifest = require('node:module').findPackageJSON('@opencode/server', join(process.cwd(), 'server.js')); if (manifest === undefined) throw new Error('cannot locate @opencode/server'); writeFileSync('version.json', JSON.stringify({ opencodeVersion: JSON.parse(readFileSync(manifest, 'utf8')).version }));" \
+  && node -e "const { readFileSync } = require('node:fs'); const { opencodeVersion } = JSON.parse(readFileSync('version.json', 'utf8')); if (typeof opencodeVersion !== 'string' || !/^\d+\.\d+\.\d+/.test(opencodeVersion)) throw new Error('invalid opencodeVersion: ' + opencodeVersion);"
+
 COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build \
@@ -61,6 +64,7 @@ COPY --from=build /build/dist/repoCapture.js /opt/foundry/repoCapture.js
 COPY --from=build /build/dist/captureCli.js /opt/foundry/captureCli.js
 COPY --from=build /build/node_modules /opt/foundry/node_modules
 COPY --from=build /build/package.json /opt/foundry/package.json
+COPY --from=build /build/version.json /opt/foundry/version.json
 COPY config/curated /opt/foundry/config/curated
 
 RUN test -f /opt/foundry/plugins/guard/index.js \
@@ -79,6 +83,7 @@ RUN test -f /opt/foundry/plugins/guard/index.js \
   && test -f /opt/foundry/handshake.js \
   && test -f /opt/foundry/repoCapture.js \
   && test -f /opt/foundry/captureCli.js \
+  && test -r /opt/foundry/version.json \
   && command -v rg \
   && command -v pnpm
 

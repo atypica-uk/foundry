@@ -349,6 +349,22 @@ describe("isolated image", () => {
     expect(dockerfile).toContain("FOUNDRY_ROLE=agent");
   });
 
+  it("bakes the OpenCode version for the agent container to report", () => {
+    const dockerfile = readFileSync(join(isolatedRoot, "Dockerfile"), "utf8");
+    const install = dockerfile.indexOf("npm ci");
+    const write = dockerfile.indexOf("writeFileSync('version.json'");
+    const copy = dockerfile.indexOf(
+      "COPY --from=build /build/version.json /opt/foundry/version.json",
+    );
+    const runtime = dockerfile.lastIndexOf("FROM node:");
+
+    expect(install).toBeGreaterThan(-1);
+    expect(write).toBeGreaterThan(install);
+    expect(copy).toBeGreaterThan(runtime);
+    expect(dockerfile).toContain("findPackageJSON('@opencode/server'");
+    expect(dockerfile).toContain("test -r /opt/foundry/version.json");
+  });
+
   it("loads the copied guard package entry with the expected id", async () => {
     const entry = (await import(
       pathToFileURL(join(imageRoot, "opt/foundry/plugins/guard/index.js")).href
