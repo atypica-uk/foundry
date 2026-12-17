@@ -50,6 +50,7 @@ L ≈ needs its own spec first.
 | C5 | Share `session.step.started` model parsing between the run stream and `AttemptUsageTracker` so unpriced-event names and usage attribution cannot drift. | PR #236 final review; cost accounting Task 4 | — | S |
 | C6 | Treat a baked OpenCode version that fails the Dockerfile's numeric-prefix check as unknown, or support it explicitly, rather than failing the image build. | PR #236 final review; cost accounting Task 6 | — | S |
 | C7 | Distinguish an absent image from other non-zero image-inspect exits so daemon and permission failures are not misreported as a missing image. | PR #236 final review; cost accounting Task 7 | — | S |
+| C8 | Descendant/subagent session usage can mask unpriced spend or misattribute `run.usage.unpriced`: `familySessionUsage` aggregates parent + descendant cost/tokens before provenance is derived, so a priced parent with an unpriced subagent yields `"estimated"` and no warning, and an all-zero family can name the parent rather than the child. Applies to embedded/client accounting (isolated mode denies subagent tools, so the container has no descendants). | PR #236 final review | C4 | M |
 
 ## Before going public
 

@@ -17,13 +17,19 @@ form a fallback sum. Every field is the monotonic maximum of the sources.
 
 ### Constructor
 
-> **new AttemptUsageTracker**(`baseline`): `AttemptUsageTracker`
+> **new AttemptUsageTracker**(`baseline`, `declaredFreeModels?`): `AttemptUsageTracker`
+
+Creates a tracker with optional `"providerID/modelID"` keys for declared-free models.
 
 #### Parameters
 
 ##### baseline
 
 [`SessionUsage`](../interfaces/SessionUsage.md) \| `undefined`
+
+##### declaredFreeModels?
+
+`ReadonlySet`\<`string`\>
 
 #### Returns
 

@@ -591,6 +591,29 @@ describe("AttemptUsageTracker", () => {
     expect(t.snapshot().costSource).toBe("unreported");
   });
 
+  it("marks declared-free zero-cost tokens as estimated", () => {
+    const t = createAttemptUsageTracker(undefined, new Set(["vertex/free"]));
+    t.observe(stepStarted("vertex", "free"));
+    t.observe(updated(0, tokens()));
+    t.observe(updated(0, tokens({ input: 100, output: 10 })));
+    expect(t.snapshot()).toMatchObject({ cost: 0, costSource: "estimated" });
+  });
+
+  it("uses the current declared-free model for fallback usage", () => {
+    const t = createAttemptUsageTracker(sessionUsage(), new Set(["vertex/free"]));
+    t.observe(stepStarted("vertex", "free"));
+    t.observe(stepEnded(0, tokens({ input: 100, output: 10 })));
+    expect(t.snapshot()).toMatchObject({ cost: 0, costSource: "estimated" });
+  });
+
+  it("keeps non-zero cost estimated for a declared-free model", () => {
+    const t = createAttemptUsageTracker(undefined, new Set(["vertex/free"]));
+    t.observe(stepStarted("vertex", "free"));
+    t.observe(updated(0, tokens()));
+    t.observe(updated(0.25, tokens({ input: 100, output: 10 })));
+    expect(t.snapshot()).toMatchObject({ cost: 0.25, costSource: "estimated" });
+  });
+
   it("leaves costSource undefined for a run with no tokens", () => {
     const t = createAttemptUsageTracker(undefined);
     t.observe(updated(0, tokens()));

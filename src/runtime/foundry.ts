@@ -69,7 +69,11 @@ import {
   type BrokerRuntimeOptions,
 } from "./isolated/brokerRuntime";
 import { resolveIsolatedConfig, type ResolvedIsolatedConfig } from "./isolated/config";
-import { declaredPriceModels, generateOpenCodeConfig } from "./isolated/configFile";
+import {
+  declaredFreeModels,
+  declaredPriceModels,
+  generateOpenCodeConfig,
+} from "./isolated/configFile";
 import { mapCapabilitySet } from "./isolated/capabilities";
 import {
   createContainerRunner,
@@ -563,6 +567,7 @@ export async function createFoundry(
     }
   }
 
+  const declaredFree = isolated === undefined ? undefined : declaredFreeModels(isolated);
   const runBrokerEgress = new Map<string, number>();
   let brokerRuntime: BrokerRuntime | undefined;
   if (
@@ -1714,7 +1719,7 @@ export async function createFoundry(
             }
             return;
           }
-          const tracker = createAttemptUsageTracker(baseline);
+          const tracker = createAttemptUsageTracker(baseline, declaredFree);
           const familyBaselineOutcome = prepared.created
             ? baseline
             : await raceRunStop(
@@ -1870,11 +1875,22 @@ export async function createFoundry(
                     ((afterAttempt.cacheWriteTokens ?? 0) -
                       (beforeAttempt.cacheWriteTokens ?? 0));
                   const attemptCost = afterAttempt.cost - beforeAttempt.cost;
-                  if (attemptTokens > 0 && attemptCost === 0 && unpricedModels.size > 0) {
+                  const unreportedModels = [...unpricedModels.values()].filter(
+                    ({ providerID, modelID }) =>
+                      !declaredFree?.has(`${providerID}/${modelID}`),
+                  );
+                  const attemptCostSource =
+                    attemptTokens <= 0
+                      ? undefined
+                      : attemptCost > 0 ||
+                          (unpricedModels.size > 0 && unreportedModels.length === 0)
+                        ? "estimated"
+                        : "unreported";
+                  if (attemptCostSource === "unreported" && unreportedModels.length > 0) {
                     yield {
                       type: "run.usage.unpriced",
                       runID,
-                      models: [...unpricedModels.values()],
+                      models: unreportedModels,
                     };
                   }
                   if (finalUsage === RUN_ABORTED || finalUsage === RUN_DEADLINE) break;

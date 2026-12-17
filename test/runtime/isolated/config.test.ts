@@ -22,7 +22,10 @@ import {
   type IsolatedRuntimeOptions,
 } from "../../../src/runtime/isolated/config";
 import { buildManifest } from "../../../src/runtime/isolated/manifest";
-import { declaredPriceModels } from "../../../src/runtime/isolated/configFile";
+import {
+  declaredFreeModels,
+  declaredPriceModels,
+} from "../../../src/runtime/isolated/configFile";
 import type {
   CredentialSource,
   ModelMetadata,
@@ -1084,6 +1087,70 @@ describe("resolveIsolatedConfig", () => {
     expect(declaredPriceModels(resolved)).toEqual(
       new Set(["vertex/claude-sonnet-5-5", "vertex/sonnet"]),
     );
+  });
+
+  it("declares free only when every base, cache and tier rate is zero", () => {
+    const route: ProviderRoute = {
+      providerID: "vertex",
+      baseURL: "https://vertex.test/v1",
+      modelPaths: ["/v1/models/*"],
+      auth: { type: "bearer" },
+      credential: "vertex-key",
+      models: [
+        {
+          id: "free",
+          aliases: ["community"],
+          contextWindow: 200_000,
+          maxOutputTokens: 8_192,
+          pricing: {
+            input: 0,
+            output: 0,
+            cache: { read: 0, write: 0 },
+            tiers: [
+              {
+                contextWindow: 100_000,
+                input: 0,
+                output: 0,
+                cache: { read: 0, write: 0 },
+              },
+            ],
+          },
+        },
+        {
+          id: "partial-zero",
+          contextWindow: 200_000,
+          maxOutputTokens: 8_192,
+          pricing: { input: 0, output: 15 },
+        },
+        {
+          id: "priced-cache",
+          contextWindow: 200_000,
+          maxOutputTokens: 8_192,
+          pricing: { input: 0, output: 0, cache: { read: 0.1, write: 0 } },
+        },
+        {
+          id: "priced-tier",
+          contextWindow: 200_000,
+          maxOutputTokens: 8_192,
+          pricing: {
+            input: 0,
+            output: 0,
+            tiers: [{ contextWindow: 100_000, input: 0, output: 1 }],
+          },
+        },
+        { id: "unpriced", contextWindow: 200_000, maxOutputTokens: 8_192 },
+      ],
+    };
+
+    const resolved = resolveIsolatedConfig(
+      options(),
+      singleProviderPolicy("vertex", "free"),
+      agents,
+      [],
+      [route],
+    );
+
+    expect(declaredFreeModels(resolved)).toEqual(new Set(["vertex/free", "vertex/community"]));
   });
 
   it("keeps a canonical-only route out of the declared set", () => {

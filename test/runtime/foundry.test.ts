@@ -2992,6 +2992,69 @@ describe("createFoundry pricing onUnknownCost", () => {
     expect(calls).toContain("prompt");
   });
 
+  it("passes a declared-free model under fail without an unpriced warning", async () => {
+    const { host, calls } = fakeHost({
+      script: [
+        {
+          event: {
+            type: "session.step.started",
+            data: {
+              sessionID: "ses_1",
+              model: { providerID: "anthropic", id: "claude-sonnet-4" },
+            },
+          },
+        },
+        {
+          event: {
+            type: "session.usage.updated",
+            data: {
+              sessionID: "ses_1",
+              cost: 0,
+              tokens: {
+                input: 100,
+                output: 10,
+                reasoning: 0,
+                cache: { read: 0, write: 0 },
+              },
+            },
+          },
+        },
+        { event: deltaEvent("ses_1", "ok") },
+      ],
+    });
+    const foundry = await makeFoundry(host, {
+      modelPolicy: singleModelPolicy,
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: { credentials: { anthropic: "test-key" } },
+        pricing: { onUnknownCost: "fail" },
+        modelMetadata: {
+          anthropic: [
+            {
+              id: "claude-sonnet-4",
+              contextWindow: 200_000,
+              maxOutputTokens: 8_192,
+              pricing: { input: 0, output: 0 },
+            },
+          ],
+        },
+      },
+    });
+
+    const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+    expect(calls).toContain("prompt");
+    expect(events.some((event) => event.type === "run.usage.unpriced")).toBe(false);
+    const terminal = events.at(-1);
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.usage).toMatchObject({
+      totalTokens: 110,
+      cost: 0,
+      costSource: "estimated",
+    });
+  });
+
   it("keeps warn as the default and runs an unpriced model", async () => {
     const foundry = await isolatedWith(undefined);
     const result = await foundry.run("architect", { prompt: "x" });

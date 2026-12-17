@@ -322,13 +322,19 @@ export class AttemptUsageTracker {
   private fallbackReported = false;
   private turns = 0;
   private model: ConcreteModel | undefined;
+  private readonly declaredFreeModels: ReadonlySet<string> | undefined;
   private readonly toolCounts = new Map<string, ToolCounts>();
   private readonly toolNames = new Map<string, string>();
   private readonly seenToolPhases = new Set<string>();
   private anonymousToolEvents = 0;
 
-  constructor(baseline: SessionUsage | undefined) {
+  /** Creates a tracker with optional `"providerID/modelID"` keys for declared-free models. */
+  constructor(
+    baseline: SessionUsage | undefined,
+    declaredFreeModels?: ReadonlySet<string>,
+  ) {
     this.baseline = baseline === undefined ? undefined : copySessionUsage(baseline);
+    this.declaredFreeModels = declaredFreeModels;
   }
 
   /** Records a raw session event; callers must already have filtered by session. */
@@ -456,8 +462,11 @@ export class AttemptUsageTracker {
     const hasTokens =
       values.input + values.output + values.reasoning + values.cacheRead + values.cacheWrite >
       0;
+    const declaredFree =
+      this.model !== undefined &&
+      this.declaredFreeModels?.has(`${this.model.providerID}/${this.model.modelID}`) === true;
     const costSource: CostSource | undefined = hasTokens
-      ? values.cost > 0
+      ? values.cost > 0 || declaredFree
         ? "estimated"
         : "unreported"
       : values.costSource;
@@ -484,9 +493,13 @@ export class AttemptUsageTracker {
   }
 }
 
-/** Creates a tracker for one attempt with the given session baseline. */
+/**
+ * Creates a tracker for one attempt with the given session baseline and optional
+ * `"providerID/modelID"` keys for models whose declared rates are all zero.
+ */
 export function createAttemptUsageTracker(
   baseline: SessionUsage | undefined,
+  declaredFreeModels?: ReadonlySet<string>,
 ): AttemptUsageTracker {
-  return new AttemptUsageTracker(baseline);
+  return new AttemptUsageTracker(baseline, declaredFreeModels);
 }

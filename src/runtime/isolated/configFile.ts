@@ -177,6 +177,36 @@ export function declaredPriceModels(resolved: ResolvedIsolatedConfig): Set<strin
   return declared;
 }
 
+function hasOnlyZeroRates(pricing: ModelPricing): boolean {
+  const zeroCache = (cache: ModelPricing["cache"]): boolean =>
+    (cache?.read ?? 0) === 0 && (cache?.write ?? 0) === 0;
+  return (
+    pricing.input === 0 &&
+    pricing.output === 0 &&
+    zeroCache(pricing.cache) &&
+    (pricing.tiers ?? []).every(
+      (tier) => tier.input === 0 && tier.output === 0 && zeroCache(tier.cache),
+    )
+  );
+}
+
+/**
+ * The models whose declared base, cache and tier rates are all zero, keyed
+ * `"providerID/modelID"` and including aliases.
+ */
+export function declaredFreeModels(resolved: ResolvedIsolatedConfig): Set<string> {
+  const declared = new Set<string>();
+  for (const [providerID, route] of Object.entries(resolved.routes)) {
+    for (const metadata of Object.values(route.models ?? {})) {
+      if (metadata.pricing === undefined || !hasOnlyZeroRates(metadata.pricing)) continue;
+      for (const modelID of [metadata.id, ...(metadata.aliases ?? [])]) {
+        declared.add(`${providerID}/${modelID}`);
+      }
+    }
+  }
+  return declared;
+}
+
 /**
  * Generates the OpenCode configuration content mounted into the agent container.
  *

@@ -369,10 +369,12 @@ Metadata is trusted configuration, not a security boundary. See the
 
 ### Unknown-cost policy
 
-A run that uses tokens but reports a zero cost is labelled `costSource:
-"unreported"` and `maxCost` treats that cost as unknown rather than free. By
-default the run continues. Set `runtime.pricing.onUnknownCost` to `"fail"` to
-refuse instead:
+A run that uses tokens but reports a zero cost is normally labelled `costSource:
+"unreported"`, and `maxCost` treats that cost as unknown rather than free. In
+isolated mode, a model whose declared base, cache and tier rates are all zero is
+known to be free and is labelled `"estimated"` instead; a partial-zero
+declaration is not free. By default an unreported-cost run continues. Set
+`runtime.pricing.onUnknownCost` to `"fail"` to refuse instead:
 
 ```ts
 runtime: {
@@ -1033,7 +1035,8 @@ or `run.failed`, and before `run.retrying` or `run.fallback` when a retry or
 fallback follows. An attempt that is retried after a token-using step emits its
 own event, and a later attempt emits one only
 if it too ends unreported. No event is emitted for `"estimated"` or absent cost
-sources, or when the attempt used no tokens.
+sources, or when the attempt used no tokens. Isolated models with declared
+all-zero base, cache and tier rates are `"estimated"` and do not emit this event.
 
 ### Executor events
 
@@ -1339,12 +1342,12 @@ console.log(result.usage?.totalTokens, result.usage?.reported);
 - **Caller abort wins.** If `input.signal` is aborted, the run reports
   `status: "aborted"`, not `BUDGET_EXCEEDED`. Budget stops are failures.
 - **Unreported usage.** `reported: true` means a usage source delivered values,
-  even if they are zero. A token-using attempt with zero reported cost is
-  `costSource: "unreported"`: `maxCost` does not trip on that unknown cost
-  (except `maxCost: 0`, which still refuses), and `run.usage.unpriced` names the
-  models. With `reported: false`, positive token limits cannot constrain the
-  provider; turn and duration budgets still work. See [Unknown-cost
-  policy](#unknown-cost-policy).
+  even if they are zero. A token-using attempt with zero reported cost and no
+  declared all-zero pricing is `costSource: "unreported"`: `maxCost` does not
+  trip on that unknown cost (except `maxCost: 0`, which still refuses), and
+  `run.usage.unpriced` names the models. With `reported: false`, positive token
+  limits cannot constrain the provider; turn and duration budgets still work.
+  See [Unknown-cost policy](#unknown-cost-policy).
 - **Accounting boundary.** Usage includes the primary session and, when the host
   exposes a session list, all descendant/subagent sessions recursively. Embedded
   and client mode therefore count `task`/`subagent` spend against the run and
