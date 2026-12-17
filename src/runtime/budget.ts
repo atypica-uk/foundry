@@ -167,14 +167,22 @@ function usedTokens(used: RunUsage): number {
  * Returns the first dimension at or over its limit, in cost, token, turn then
  * duration order, or `undefined` when the budget is not exhausted.
  *
- * `maxCost: 0` trips against zero recorded cost. Tokens use `totalTokens` when
- * present and otherwise the sum of every token field.
+ * `maxCost: 0` trips against zero recorded cost. An `unreported` cost never
+ * trips `maxCost` except at `maxCost: 0`, so an unknown cost never looks free.
+ * Tokens use `totalTokens` when present and otherwise the sum of every token
+ * field.
  */
 export function exceededDimension(
   budget: Budget,
   used: RunUsage,
 ): BudgetDimension | undefined {
-  if (budget.maxCost !== undefined && used.cost >= budget.maxCost) return "maxCost";
+  if (
+    budget.maxCost !== undefined &&
+    !(used.costSource === "unreported" && budget.maxCost !== 0) &&
+    used.cost >= budget.maxCost
+  ) {
+    return "maxCost";
+  }
   if (budget.maxTokens !== undefined && usedTokens(used) >= budget.maxTokens) return "maxTokens";
   if (budget.maxTurns !== undefined && (used.turns ?? 0) >= budget.maxTurns) return "maxTurns";
   if (
