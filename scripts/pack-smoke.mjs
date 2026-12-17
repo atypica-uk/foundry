@@ -273,10 +273,15 @@ try {
       { cwd: root, encoding: "utf8" },
     ),
   );
-  const tarball = packed[0]?.filename;
-  if (tarball === undefined) throw new Error("npm pack produced no tarball");
+  // npm 11 returns an array; npm 12 returns an object keyed by package name.
+  const packedEntries = Array.isArray(packed) ? packed : Object.values(packed);
+  const packResult = packedEntries.find(
+    (entry) => typeof entry?.filename === "string" && Array.isArray(entry.files),
+  );
+  if (packResult === undefined) throw new Error("npm pack produced no tarball");
 
-  const shipped = new Set(packed[0].files.map((entry) => entry.path));
+  const tarball = packResult.filename;
+  const shipped = new Set(packResult.files.map((entry) => entry.path));
   for (const required of REQUIRED_FILES) {
     if (!shipped.has(required)) throw new Error(`tarball is missing ${required}`);
   }
