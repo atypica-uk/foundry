@@ -1045,6 +1045,47 @@ describe("resolveIsolatedConfig", () => {
     );
   });
 
+  it("declares explicit model prices and aliases on a canonical route", () => {
+    const route: ProviderRoute = {
+      providerID: "vertex",
+      baseURL: "https://vertex.test/v1",
+      modelPaths: ["/v1/models/*"],
+      auth: { type: "bearer" },
+      credential: "vertex-key",
+      canonical: "google-vertex",
+      models: [
+        {
+          id: "claude-sonnet-5-5",
+          aliases: ["sonnet"],
+          contextWindow: 200_000,
+          maxOutputTokens: 8_192,
+          pricing: {
+            input: 3,
+            output: 15,
+            cache: { read: 0.3, write: 3.75 },
+          },
+        },
+        {
+          id: "claude-haiku-5-5",
+          contextWindow: 200_000,
+          maxOutputTokens: 8_192,
+        },
+      ],
+    };
+
+    const resolved = resolveIsolatedConfig(
+      options(),
+      singleProviderPolicy("vertex", "claude-sonnet-5-5"),
+      agents,
+      [],
+      [route],
+    );
+
+    expect(declaredPriceModels(resolved)).toEqual(
+      new Set(["vertex/claude-sonnet-5-5", "vertex/sonnet"]),
+    );
+  });
+
   it("keeps a canonical-only route out of the declared set", () => {
     const explicit: ProviderRoute = {
       providerID: "vertex",

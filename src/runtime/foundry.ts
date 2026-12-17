@@ -1432,9 +1432,9 @@ export async function createFoundry(
     const requestedDirectory = input.directory ?? process.cwd();
     if (isolated !== undefined && isolated.pricing.onUnknownCost === "fail") {
       const declared = declaredPriceModels(ensureIsolatedDeps().resolved);
-      const unpriced = models
-        .map((model) => `${model.providerID}/${model.modelID}`)
-        .filter((id) => !declared.has(id));
+      const selected = models[0]!;
+      const selectedID = `${selected.providerID}/${selected.modelID}`;
+      const unpriced = declared.has(selectedID) ? [] : [selectedID];
       if (unpriced.length > 0) {
         yield failRun(
           new FoundryError({

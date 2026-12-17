@@ -2674,6 +2674,51 @@ describe("createFoundry pricing onUnknownCost", () => {
     expect(removed).toEqual([]);
   });
 
+  it("passes setup with a priced primary and an unpriced fallback under fail", async () => {
+    const fallback = { providerID: "openai", modelID: "gpt-4o" };
+    const { host, calls } = fakeHost({ models: [...defaultModels, fallback] });
+    const foundry = await makeFoundry(host, {
+      modelPolicy: {
+        tiers: {
+          fast: model,
+          balanced: [model, fallback],
+          powerful: model,
+        },
+        defaultTier: "balanced",
+      },
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: {
+          credentials: { anthropic: "test-key", openai: "test-key" },
+        },
+        pricing: { onUnknownCost: "fail" },
+        modelMetadata: {
+          anthropic: [
+            {
+              id: "claude-sonnet-4",
+              contextWindow: 200_000,
+              maxOutputTokens: 8_192,
+              pricing: { input: 3, output: 15 },
+            },
+          ],
+          openai: [
+            {
+              id: "gpt-4o",
+              contextWindow: 128_000,
+              maxOutputTokens: 16_384,
+            },
+          ],
+        },
+      },
+    });
+
+    const result = await foundry.run("architect", { prompt: "x" });
+
+    expect(result.status).toBe("completed");
+    expect(calls).toContain("prompt");
+  });
+
   it("checks a per-run model override under fail", async () => {
     const { host, calls } = fakeHost();
     const foundry = await makeFoundry(host, {

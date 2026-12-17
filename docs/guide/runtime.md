@@ -384,10 +384,11 @@ runtime: {
 
 With `"fail"`, `run` rejects and `stream` yields a `run.failed` event when the
 agent's selected model or any per-run `model` override has no declared price.
-The check runs before the first provider call and names each model whose route
-declares no explicit `pricing`. A route that only inherits a `canonical` catalog
-source counts as undeclared, because its price lives in a catalog the host
-cannot see. Unknown keys and values outside `"warn"` and `"fail"` fail with
+The setup check runs before the first provider call and names the selected model
+if its route declares no explicit `pricing`; fallback candidates are not checked
+during setup. A route that only inherits a `canonical` catalog source counts as
+undeclared, because its price lives in a catalog the host cannot see. Unknown
+keys and values outside `"warn"` and `"fail"` fail with
 `INVALID_DESCRIPTOR`.
 
 ### Brokered tools
@@ -1027,9 +1028,10 @@ prepare-phase failure.
 A `run.usage.unpriced` event is emitted when an attempt ends with tokens but its
 own usage `costSource` is `"unreported"` — the model reported tokens and no
 cost, so its cost is unknown, not zero. It names the models that attempt used
-and is yielded immediately before that attempt's terminal `run.completed` or
-`run.failed`, so consumers see it before the outcome. An attempt that is retried
-after a token-using step emits its own event, and a later attempt emits one only
+and is yielded before the attempt's outcome is acted on: before `run.completed`
+or `run.failed`, and before `run.retrying` or `run.fallback` when a retry or
+fallback follows. An attempt that is retried after a token-using step emits its
+own event, and a later attempt emits one only
 if it too ends unreported. No event is emitted for `"estimated"` or absent cost
 sources, or when the attempt used no tokens.
 

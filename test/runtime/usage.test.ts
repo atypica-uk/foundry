@@ -298,6 +298,12 @@ describe("usageToJson", () => {
     });
   });
 
+  it("preserves costSource", () => {
+    expect(
+      usageToJson({ inputTokens: 1, outputTokens: 2, cost: 0, costSource: "unreported" }),
+    ).toMatchObject({ costSource: "unreported" });
+  });
+
   it("omits absent optional fields and computes a missing total", () => {
     expect(usageToJson({ inputTokens: 1, outputTokens: 2, cost: 0 })).toEqual({
       inputTokens: 1,

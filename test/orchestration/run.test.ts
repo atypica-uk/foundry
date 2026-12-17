@@ -2324,6 +2324,45 @@ describe("streamWorkflow budgets and usage", () => {
     expect(result.usage?.model).toBeUndefined();
   });
 
+  it("forwards run.usage.unpriced through step.event", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [step("a", "agent-a", "one")],
+    });
+    const { foundry } = fakeFoundry({
+      "agent-a": [
+        {
+          type: "run.usage.unpriced",
+          runID: "r",
+          models: [{ providerID: "vertex", modelID: "claude-sonnet-5-5" }],
+        },
+        ...completedWithUsage(
+          "A",
+          usageWith(100, 0, { cost: 0, costSource: "unreported" }),
+        ),
+      ],
+    });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const forwarded = events.find(
+      (event) => event.type === "step.event" && event.event.type === "run.usage.unpriced",
+    );
+    expect(forwarded).toMatchObject({
+      type: "step.event",
+      workflowID: "w",
+      stepID: "a",
+      event: {
+        type: "run.usage.unpriced",
+        runID: "r",
+        models: [{ providerID: "vertex", modelID: "claude-sonnet-5-5" }],
+      },
+    });
+  });
+
   it("carries costSource into workflow usage", async () => {
     const workflow = defineWorkflow({
       id: "w",
@@ -2364,7 +2403,11 @@ describe("streamWorkflow budgets and usage", () => {
 
     expect(result.status).toBe("completed");
     expect(result.artifacts).toEqual({ one: "A", two: "B" });
-    expect(result.usage?.costSource).toBe("unreported");
+    expect(result.usage).toMatchObject({
+      cost: 0,
+      costSource: "unreported",
+      totalTokens: 200,
+    });
   });
 
   it("fails maxCost when a step reports a cost above the limit", async () => {
