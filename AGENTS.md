@@ -25,6 +25,22 @@ be reviewed on its own.
 - Don't split into meaningless fragments — a chunk should leave the repository
   in a coherent, passing state.
 
+## Independent review before merge
+
+Every PR gets an independent review pass before merge, including small
+test-only or docs-only fixes. CI is verification, not review.
+
+- The implementing session must not merge its own PR without a separate review
+  from another agent/session or the human maintainer. For a tiny fix, the
+  review can be a lightweight focused pass over the diff and checks.
+- Address blocking findings, then request a re-review of the fixes and confirm
+  the reviewer is happy before merging.
+- Give each finding a disposition per "Never lose deferred work": fixed, or
+  persisted in a tracked file with its location. Do not silently discard
+  non-blocking findings.
+- Reviewers should verify both the code and the PR's claimed checks, and record
+  the final merge verdict on the PR.
+
 ## Never lose deferred work
 
 Any deferred finding, known limitation, follow-up, or "we should fix this later"
@@ -80,8 +96,9 @@ mise run pack-smoke      # if packaging or the public API changed
 mise run docs-check      # if the public API or docs changed
 ```
 
-Plus: public API changes carry JSDoc, affected guides are updated, and any
-deferred item is persisted as above.
+Plus: public API changes carry JSDoc, affected guides are updated, any deferred
+item is persisted as above, and the PR has an independent review pass recorded
+under "Independent review before merge".
 
 ## Code conventions
 
