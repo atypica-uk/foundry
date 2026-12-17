@@ -418,11 +418,11 @@ fatal command failure is followed by `workflow.failed`.
 > and its `stdout`/`stderr` are sensitive like agent output. The cwd confines
 > where it starts, not what an explicit shell can do.
 
-## Host-executed tool steps
+## Workflow tool steps
 
-A **tool node** calls a configured brokered tool on the host (through the
-broker sidecar in default isolated sidecar mode) and stores its content as an
-artifact, without an agent turn:
+A **tool node** invokes a configured brokered tool through the host broker
+runtime (the broker sidecar in default isolated sidecar mode) and stores its
+content as an artifact, without an agent turn:
 
 ```ts
 interface ToolStepDescriptor {
@@ -470,7 +470,7 @@ interface ToolStepDescriptor {
   case the content is stored and `tool.completed.failed` is `true`.
 - Tool nodes emit `tool.started`, `tool.completed`, `tool.failed` or
   `tool.skipped`; they also support `retry` and `continueOnError`.
-- Tool nodes are host-side and never model-visible. A parallel group rejects
+- Tool nodes are host-invoked and never model-visible. A parallel group rejects
   them, like commands.
 
 ## Verify and refute steps
