@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { createFoundry } from "../../src/runtime/foundry";
 import { defineAgent } from "../../src/descriptors/agent";
 import { definePlugin } from "../../src/plugins/definePlugin";
@@ -2392,6 +2393,115 @@ describe("budgets and usage", () => {
     const terminal = events.at(-1);
     if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
     expect(terminal.result.usage?.costSource).toBeUndefined();
+  });
+
+  it("emits run.usage.unpriced for both an original prompt and its unpriced repair", async () => {
+    const behaviors: Record<string, FakeBehavior> = {
+      ses_1: {
+        script: [
+          { event: stepStarted("ses_1", "vertex", "mystery") },
+          { event: usageEvent("ses_1", 100) },
+          { event: deltaEvent("ses_1", "not json") },
+        ],
+        onPrompt: () => {
+          behaviors.ses_1!.script = [
+            { event: stepStarted("ses_1", "vertex", "mystery") },
+            { event: usageEvent("ses_1", 200) },
+            { event: deltaEvent("ses_1", '{"answer":"fixed"}') },
+          ];
+        },
+      },
+    };
+    const { host, calls } = fakeHost({ behaviors });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        output: { schema: z.object({ answer: z.string() }) },
+      }),
+    );
+
+    expect(calls.filter((call) => call === "prompt")).toHaveLength(2);
+    const unpriced = events.filter((event) => event.type === "run.usage.unpriced");
+    expect(unpriced).toHaveLength(2);
+    expect(unpriced[0]?.models).toEqual([{ providerID: "vertex", modelID: "mystery" }]);
+    expect(unpriced[1]?.models).toEqual([{ providerID: "vertex", modelID: "mystery" }]);
+    const repairIndex = events.findIndex((event) => event.type === "run.repair");
+    expect(events.indexOf(unpriced[0]!)).toBeLessThan(repairIndex);
+    expect(events.indexOf(unpriced[1]!)).toBeGreaterThan(repairIndex);
+    expect(events.indexOf(unpriced[1]!)).toBe(events.length - 2);
+    expect(events.at(-1)?.type).toBe("run.completed");
+  });
+
+  it("retains the original unpriced warning when its repair fails before a step", async () => {
+    const behaviors: Record<string, FakeBehavior> = {
+      ses_1: {
+        script: [
+          { event: stepStarted("ses_1", "vertex", "mystery") },
+          { event: usageEvent("ses_1", 100) },
+          { event: deltaEvent("ses_1", "not json") },
+        ],
+        onPrompt: () => {
+          behaviors.ses_1!.script = [{ event: failureEvent("ses_1", transientError) }];
+        },
+      },
+    };
+    const { host, calls } = fakeHost({ behaviors });
+    const foundry = await makeFoundry(host, { retry: { attempts: 1 } });
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        output: { schema: z.object({ answer: z.string() }) },
+      }),
+    );
+
+    expect(calls.filter((call) => call === "prompt")).toHaveLength(2);
+    const unpriced = events.filter((event) => event.type === "run.usage.unpriced");
+    expect(unpriced).toHaveLength(1);
+    expect(unpriced[0]?.models).toEqual([{ providerID: "vertex", modelID: "mystery" }]);
+    expect(events.indexOf(unpriced[0]!)).toBeLessThan(
+      events.findIndex((event) => event.type === "run.repair"),
+    );
+    expect(events.at(-1)?.type).toBe("run.failed");
+  });
+
+  it("uses the repair delta rather than an earlier estimated prompt for unpriced warnings", async () => {
+    const behaviors: Record<string, FakeBehavior> = {
+      ses_1: {
+        script: [
+          { event: stepStarted("ses_1", "vertex", "mystery") },
+          { event: usageEvent("ses_1", 100, 0, 1) },
+          { event: deltaEvent("ses_1", "not json") },
+        ],
+        onPrompt: () => {
+          behaviors.ses_1!.script = [
+            { event: stepStarted("ses_1", "vertex", "mystery") },
+            { event: usageEvent("ses_1", 200, 0, 1) },
+            { event: deltaEvent("ses_1", '{"answer":"fixed"}') },
+          ];
+        },
+      },
+    };
+    const { host, calls } = fakeHost({ behaviors });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        output: { schema: z.object({ answer: z.string() }) },
+      }),
+    );
+
+    expect(calls.filter((call) => call === "prompt")).toHaveLength(2);
+    const unpriced = events.filter((event) => event.type === "run.usage.unpriced");
+    expect(unpriced).toHaveLength(1);
+    expect(unpriced[0]?.models).toEqual([{ providerID: "vertex", modelID: "mystery" }]);
+    expect(events.indexOf(unpriced[0]!)).toBeGreaterThan(
+      events.findIndex((event) => event.type === "run.repair"),
+    );
+    expect(events.at(-1)?.type).toBe("run.completed");
   });
 
   it("emits run.usage.unpriced for each attempt that used an unpriced model", async () => {

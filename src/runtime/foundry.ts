@@ -1820,6 +1820,7 @@ export async function createFoundry(
                 const maxRepairs =
                   outputSpec === undefined ? 0 : outputRepairCount(outputSpec);
                 for (;;) {
+                  const beforeAttempt = tracker.snapshot();
                   unpricedModels.clear();
                   for await (const event of runAttempt(
                     runtime,
@@ -1834,6 +1835,24 @@ export async function createFoundry(
                     promptText,
                   )) {
                     yield event;
+                  }
+                  const afterAttempt = tracker.snapshot();
+                  const attemptTokens =
+                    afterAttempt.inputTokens -
+                    beforeAttempt.inputTokens +
+                    (afterAttempt.outputTokens - beforeAttempt.outputTokens) +
+                    ((afterAttempt.reasoningTokens ?? 0) - (beforeAttempt.reasoningTokens ?? 0)) +
+                    ((afterAttempt.cacheReadTokens ?? 0) -
+                      (beforeAttempt.cacheReadTokens ?? 0)) +
+                    ((afterAttempt.cacheWriteTokens ?? 0) -
+                      (beforeAttempt.cacheWriteTokens ?? 0));
+                  const attemptCost = afterAttempt.cost - beforeAttempt.cost;
+                  if (attemptTokens > 0 && attemptCost === 0 && unpricedModels.size > 0) {
+                    yield {
+                      type: "run.usage.unpriced",
+                      runID,
+                      models: [...unpricedModels.values()],
+                    };
                   }
 
                   if (
@@ -1951,15 +1970,6 @@ export async function createFoundry(
           ) {
             budgetState.tripped = true;
             budgetState.tripUsage = runBudgetUsage();
-          }
-
-          const attemptCostSource = tracker.snapshot().costSource;
-          if (attemptCostSource === "unreported" && unpricedModels.size > 0) {
-            yield {
-              type: "run.usage.unpriced",
-              runID,
-              models: [...unpricedModels.values()],
-            };
           }
 
           if (setupAborted) {
