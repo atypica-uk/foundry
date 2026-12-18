@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -63,11 +63,49 @@ function startMockProvider() {
   });
 }
 
+function isolatedEnv(home: string, workspace: string, port: number): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (key.toUpperCase().startsWith("OPENCODE_")) continue;
+    env[key] = value;
+  }
+  return {
+    ...env,
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: path.join(home, ".config"),
+    XDG_DATA_HOME: path.join(home, ".local", "share"),
+    XDG_CACHE_HOME: path.join(home, ".cache"),
+    XDG_STATE_HOME: path.join(home, ".local", "state"),
+    FOUNDRY_TEST_WORKSPACE: workspace,
+    FOUNDRY_TEST_PORT: String(port),
+  };
+}
+
+async function stopChild(child: ChildProcess | undefined): Promise<void> {
+  if (child === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  const closed = new Promise<void>((resolve) => {
+    child.once("close", () => resolve());
+  });
+  child.kill("SIGKILL");
+  await Promise.race([
+    closed,
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, 2_000);
+    }),
+  ]);
+}
+
 describe("embedded host process exit", () => {
   it("exits naturally after running and closing Foundry with a workspace", async () => {
     const { server, port } = await startMockProvider();
-    const workspace = await mkdtemp(path.join(tmpdir(), "foundry-embedded-exit-"));
+    const root = await mkdtemp(path.join(tmpdir(), "foundry-embedded-exit-"));
+    const workspace = path.join(root, "workspace");
+    const home = path.join(root, "home");
+    let child: ChildProcess | undefined;
     try {
+      await mkdir(workspace);
+      await mkdir(home);
       await writeFile(
         path.join(workspace, "opencode.json"),
         JSON.stringify({
@@ -92,44 +130,46 @@ describe("embedded host process exit", () => {
       );
       await writeFile(path.join(workspace, "example.txt"), "hello\n");
 
-      const child = spawn(process.execPath, [fixture], {
+      const spawned = spawn(process.execPath, [fixture], {
         cwd: workspace,
-        env: {
-          ...process.env,
-          FOUNDRY_TEST_WORKSPACE: workspace,
-          FOUNDRY_TEST_PORT: String(port),
-        },
+        env: isolatedEnv(home, workspace, port),
         stdio: ["ignore", "pipe", "pipe"],
       });
+      child = spawned;
       let stdout = "";
       let stderr = "";
       let closed = false;
-      child.stdout.setEncoding("utf8");
-      child.stdout.on("data", (chunk: string) => {
+      spawned.stdout.setEncoding("utf8");
+      spawned.stdout.on("data", (chunk: string) => {
         stdout += chunk;
         if (stdout.includes("CLOSED ")) closed = true;
       });
-      child.stderr.setEncoding("utf8");
-      child.stderr.on("data", (chunk: string) => {
+      spawned.stderr.setEncoding("utf8");
+      spawned.stderr.on("data", (chunk: string) => {
         stderr += chunk;
       });
 
       const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
         (resolve, reject) => {
+          let timedOut = false;
           const timer = setTimeout(() => {
-            child.kill("SIGKILL");
-            reject(
-              new Error(
-                `Embedded host process did not exit after close.\nstdout:\n${stdout}\nstderr:\n${stderr}`,
-              ),
-            );
+            timedOut = true;
+            spawned.kill("SIGKILL");
           }, 20_000);
-          child.on("error", (error) => {
+          spawned.once("error", (error) => {
             clearTimeout(timer);
             reject(error);
           });
-          child.on("exit", (code, signal) => {
+          spawned.once("close", (code, signal) => {
             clearTimeout(timer);
+            if (timedOut) {
+              reject(
+                new Error(
+                  `Embedded host process did not exit after close.\nstdout:\n${stdout}\nstderr:\n${stderr}`,
+                ),
+              );
+              return;
+            }
             resolve({ code, signal });
           });
         },
@@ -139,9 +179,12 @@ describe("embedded host process exit", () => {
       expect(stdout).toContain("CLOSED completed");
       expect(result).toEqual({ code: 0, signal: null });
     } finally {
-      server.close();
+      await stopChild(child);
       server.closeAllConnections?.();
-      await rm(workspace, { recursive: true, force: true });
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+      await rm(root, { recursive: true, force: true });
     }
   }, 30_000);
 });

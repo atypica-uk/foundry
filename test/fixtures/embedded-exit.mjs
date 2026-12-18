@@ -41,12 +41,19 @@ const port = process.env.FOUNDRY_TEST_PORT;
 if (workspace === undefined || port === undefined) {
   throw new Error("Missing FOUNDRY_TEST_WORKSPACE or FOUNDRY_TEST_PORT");
 }
+const allowedOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
 
 const realFetch = globalThis.fetch;
 globalThis.fetch = (input, init) => {
   const url =
     typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-  if (!url.startsWith("http://127.0.0.1:") && !url.startsWith("http://localhost:")) {
+  let origin;
+  try {
+    origin = new URL(url).origin;
+  } catch {
+    return Promise.reject(new TypeError(`Unexpected request in test: ${url}`));
+  }
+  if (!allowedOrigins.has(origin)) {
     return Promise.reject(new TypeError(`Unexpected external request in test: ${url}`));
   }
   return realFetch(input, init);
