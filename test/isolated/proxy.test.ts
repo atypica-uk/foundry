@@ -870,6 +870,35 @@ describe("proxy request diagnostics", () => {
     expect(logs[0]).not.toContain(TOKEN);
   });
 
+  it("fully scrubs secrets that overlap the redaction marker", async () => {
+    const logs: string[] = [];
+    const shortToken = "red";
+    const current = await setup(
+      { token: shortToken, logRequests: true },
+      { log: (line) => logs.push(line) },
+    );
+    upstream!.respond((_request, write) => write("ok"));
+
+    const response = await proxyRequest(current.socketPath!, "/openai/chat/completions", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${shortToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ model: `gpt-4o-${shortToken}` }),
+    });
+    await waitForLogs(logs, 1);
+
+    expect(response.status).toBe(200);
+    expect(logs).toHaveLength(1);
+    expect(JSON.parse(logs[0]!)).toMatchObject({
+      event: "proxy.request",
+      providerID: "openai",
+      status: 200,
+    });
+    expect(logs[0]).not.toContain(shortToken);
+  });
+
   it("logs upstream connection failures as 502 without leaking request data", async () => {
     const sockets = mkdtempSync(join(root, "run-"));
     const logs: string[] = [];

@@ -157,10 +157,24 @@ function boundedLogString(value: unknown, maxChars: number): string | undefined 
   return normalized.length === 0 ? undefined : normalized;
 }
 
+function safeRedactionMarker(secrets: readonly string[]): string {
+  for (let code = 0xe000; code <= 0x10fffd; code += 1) {
+    if (code >= 0xd800 && code <= 0xdfff) continue;
+    const char = String.fromCodePoint(code);
+    if (!secrets.some((secret) => secret.includes(char))) return char.repeat(3);
+  }
+  return "";
+}
+
 function redactSecretsInString(value: string, secrets: readonly string[]): string {
+  const active = secrets.filter((secret) => secret.length > 0);
+  if (active.length === 0) return value;
   let redacted = value;
-  for (const secret of secrets) {
-    if (secret.length > 0) redacted = redacted.split(secret).join("[redacted]");
+  for (const secret of active) redacted = redacted.split(secret).join("[redacted]");
+  if (active.some((secret) => redacted.includes(secret))) {
+    const marker = safeRedactionMarker(active);
+    redacted = value;
+    for (const secret of active) redacted = redacted.split(secret).join(marker);
   }
   return redacted;
 }
