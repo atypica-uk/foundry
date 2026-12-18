@@ -84,16 +84,18 @@ function isolatedEnv(home: string, workspace: string, port: number): NodeJS.Proc
 
 async function stopChild(child: ChildProcess | undefined): Promise<void> {
   if (child === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, 2_000);
+  });
   const closed = new Promise<void>((resolve) => {
-    child.once("close", () => resolve());
+    child.once("close", () => {
+      if (timer !== undefined) clearTimeout(timer);
+      resolve();
+    });
   });
   child.kill("SIGKILL");
-  await Promise.race([
-    closed,
-    new Promise<void>((resolve) => {
-      setTimeout(resolve, 2_000);
-    }),
-  ]);
+  await Promise.race([closed, timeout]);
 }
 
 describe("embedded host process exit", () => {
