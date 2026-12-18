@@ -2,6 +2,18 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.19](https://github.com/atypica-uk/foundry/compare/v0.2.18...v0.2.19) (2026-12-18)
+
+
+### Features
+
+* add opt-in redacted isolated proxy request logging ([#246](https://github.com/atypica-uk/foundry/issues/246)) ([f4c1422](https://github.com/atypica-uk/foundry/commit/f4c1422811b347accddc58cc0b948ca4b517f2e0))
+
+
+### Bug Fixes
+
+* disable OpenCode file watchers in embedded hosts ([#244](https://github.com/atypica-uk/foundry/issues/244)) ([2e67d68](https://github.com/atypica-uk/foundry/commit/2e67d68feae86b3d909c860f006986a65f9fd942))
+
 ## [0.2.18](https://github.com/atypica-uk/foundry/compare/v0.2.17...v0.2.18) (2026-12-17)
 
 
