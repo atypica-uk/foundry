@@ -2,6 +2,16 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.18](https://github.com/atypica-uk/foundry/compare/v0.2.17...v0.2.18) (2026-12-17)
+
+
+### Bug Fixes
+
+* accept npm 12 keyed pack output in pack-smoke ([#239](https://github.com/atypica-uk/foundry/issues/239)) ([487ec07](https://github.com/atypica-uk/foundry/commit/487ec07d5d0ec2e02611cef9b84333a18b8217cc))
+* guard non-object npm pack output in pack-smoke ([#241](https://github.com/atypica-uk/foundry/issues/241)) ([2a24664](https://github.com/atypica-uk/foundry/commit/2a24664139a6902679cab9d39c80f84cb1f571ce))
+* honest cost accounting for isolated routes on catalog-priced models ([#235](https://github.com/atypica-uk/foundry/issues/235)) ([#236](https://github.com/atypica-uk/foundry/issues/236)) ([d746664](https://github.com/atypica-uk/foundry/commit/d746664ac9ae89793b37a9567a396d1bc648754d))
+* **test:** raise sidecar validation timeouts for CI ([#230](https://github.com/atypica-uk/foundry/issues/230)) ([c8c5a70](https://github.com/atypica-uk/foundry/commit/c8c5a700cad223568770823de27e835d105b0411))
+
 ## [0.2.17](https://github.com/atypica-uk/foundry/compare/v0.2.16...v0.2.17) (2026-12-16)
 
 
