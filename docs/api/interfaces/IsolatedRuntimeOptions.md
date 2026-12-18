@@ -106,6 +106,13 @@ price. `"warn"` (default) reports the cost as unknown and continues;
 
 > `optional` **credentials?**: `Record`\<`string`, [`CredentialSource`](../type-aliases/CredentialSource.md)\>
 
+#### logRequests?
+
+> `optional` **logRequests?**: `boolean`
+
+Emit one bounded, redacted JSON diagnostic line per proxy request to
+the proxy container's stderr. Defaults to `false`.
+
 #### providerBaseURLs?
 
 > `optional` **providerBaseURLs?**: `Record`\<`string`, `string`\>

@@ -211,6 +211,34 @@ describe("resolveIsolatedConfig", () => {
     );
   });
 
+  it("enables opted-in proxy request logging and rejects a non-boolean flag", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+
+    const disabled = resolveIsolatedConfig(
+      options(),
+      singleProviderPolicy("anthropic"),
+      agents,
+    );
+    expect(disabled.proxyLogRequests).toBe(false);
+
+    const enabled = resolveIsolatedConfig(
+      options({ proxy: { logRequests: true } }),
+      singleProviderPolicy("anthropic"),
+      agents,
+    );
+    expect(enabled.proxyLogRequests).toBe(true);
+
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          options({ proxy: { logRequests: "yes" as never } }),
+          singleProviderPolicy("anthropic"),
+          agents,
+        ),
+      "INVALID_DESCRIPTOR",
+    );
+  });
+
   it("accepts image, command and registry base URL overrides", () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "env-key");
 

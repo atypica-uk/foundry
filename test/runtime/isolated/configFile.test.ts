@@ -64,6 +64,7 @@ const resolved: ResolvedIsolatedConfig = {
     openai: "sk-openai-real-key",
     openrouter: "sk-or-real-key",
   },
+  proxyLogRequests: false,
   broker: { mode: "host", memoryMb: 512, cpus: 1, pidsLimit: 256 },
   pricing: { onUnknownCost: "warn" },
   containerName: "foundry-abc-agent",

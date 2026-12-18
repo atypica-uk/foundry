@@ -82,7 +82,7 @@ const CAPTURE_KEYS: ReadonlySet<string> = new Set<keyof HostCaptureOptions>([
 ]);
 const PROXY_KEYS: ReadonlySet<string> = new Set<
   keyof NonNullable<Extract<RuntimeOptions, { mode: "isolated" }>["proxy"]>
->(["providerBaseURLs", "credentials"]);
+>(["providerBaseURLs", "credentials", "logRequests"]);
 
 function invalid(message: string, cause?: unknown, details?: Json): never {
   throw new FoundryError({
@@ -237,6 +237,12 @@ function validateRuntime(value: unknown): RuntimeOptions {
       }
       if (value.proxy.credentials !== undefined && !credentialRecord(value.proxy.credentials)) {
         invalid('"runtime.proxy.credentials" must be a record of strings or getToken sources');
+      }
+      if (
+        value.proxy.logRequests !== undefined &&
+        typeof value.proxy.logRequests !== "boolean"
+      ) {
+        invalid('"runtime.proxy.logRequests" must be a boolean');
       }
     }
     if (value.broker !== undefined) {

@@ -36,6 +36,7 @@ type RuntimeOptions =
       proxy?: {
         providerBaseURLs?: Record<string, string>;
         credentials?: Record<string, string>;
+        logRequests?: boolean;      // default false; redacted stderr diagnostics
       };
       broker?: {
         mode?: "sidecar" | "host"; // default "sidecar"; "host" is v1 compatibility
@@ -292,6 +293,42 @@ with no embedded credentials, query or fragment.
 > credential; give it a dedicated host/port and scope `OLLAMA_HOST`. For
 > unlisted providers, scope the credential to that host. Known providers keep
 > their registry path lists.
+
+### Proxy request diagnostics
+
+Set `runtime.proxy.logRequests: true` to emit one bounded, redacted JSON line
+per proxy request to the proxy container's stderr (`event: "proxy.request"`).
+Lines include the method, matched provider id, model path, upstream path
+(query omitted), status, duration and request/response body bytes. For JSON
+request bodies up to 64 KiB they also include the top-level `model` string and
+allowlisted effort/reasoning metadata: `effort` from `output_config.effort`,
+`reasoning_effort` or `reasoning.effort`, plus string fields
+`effort`/`type`/`summary`/`generate_summary`/`display`, numeric fields
+`max_tokens`/`maxTokens`/`budget_tokens`/`budgetTokens`, and boolean fields
+`enabled`/`exclude` found on top-level `reasoning` or `thinking` objects. Run
+tokens and provider credentials are scrubbed from logged strings. Headers,
+query strings, request bodies, response bodies and all other request fields
+are never logged. Field lengths and captured bodies are bounded, and logging is
+off by default.
+
+The proxy container is removed by `foundry.close()`. To inspect requests during
+an isolated run, follow the proxy container's logs while it is alive
+(`instanceID` is `foundry.instanceID` once the executor starts):
+
+```sh
+docker logs -f "foundry-${instanceID}-proxy"
+```
+
+```ts
+runtime: {
+  mode: "isolated",
+  workspace,
+  proxy: {
+    logRequests: true,
+    credentials: { vertex: { getToken: mintAccessToken } },
+  },
+}
+```
 
 Isolated mode does **not** read OpenCode's credential database, OAuth logins or
 external credentials. An OAuth-shaped static value is rejected with

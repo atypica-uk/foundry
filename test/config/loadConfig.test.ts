@@ -437,6 +437,48 @@ describe("loadFoundryConfig", () => {
     expect(config.plugins?.[0]?.providerRoutes?.[0]?.providerID).toBe("acme");
   });
 
+  it("accepts runtime.proxy.logRequests and rejects a non-boolean value", async () => {
+    const directory = tempDir();
+    const workspace = join(directory, "workspace");
+    mkdirSync(workspace);
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default {
+  modelPolicy: ${policy},
+  runtime: {
+    mode: "isolated",
+    workspace: ${JSON.stringify(workspace)},
+    proxy: { logRequests: true },
+  },
+};
+`,
+    );
+    const config = await loadFoundryConfig({ cwd: directory });
+    const runtime = config.runtime;
+    if (runtime?.mode !== "isolated") throw new Error("expected isolated runtime");
+    expect(runtime.proxy?.logRequests).toBe(true);
+
+    const invalidDirectory = tempDir();
+    const invalidWorkspace = join(invalidDirectory, "workspace");
+    mkdirSync(invalidWorkspace);
+    writeFileSync(
+      join(invalidDirectory, "foundry.config.mjs"),
+      `export default {
+  modelPolicy: ${policy},
+  runtime: {
+    mode: "isolated",
+    workspace: ${JSON.stringify(invalidWorkspace)},
+    proxy: { logRequests: "yes" },
+  },
+};
+`,
+    );
+    await expect(loadFoundryConfig({ cwd: invalidDirectory })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining('"runtime.proxy.logRequests"'),
+    });
+  });
+
   it("accepts a read-only workspace object and rejects malformed workspace options", async () => {
     const directory = tempDir();
     const workspace = join(directory, "workspace");

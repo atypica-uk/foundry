@@ -351,6 +351,15 @@ persist or forward any event, including text, tool input and results, artifacts
 and usage. Sinks are trusted host code and a deliberate export path; a sink
 failure cannot fail a run.
 
+Isolated proxy request diagnostics are opt-in (`runtime.proxy.logRequests`).
+When enabled, the proxy writes bounded JSON metadata to its container stderr:
+method, matched provider id, model/upstream paths without query strings,
+status, duration, body byte counts and allowlisted model/effort/reasoning
+fields. It never logs headers, tokens, credentials, request/response bodies or
+query strings. The proxy container's stderr is still readable by the container
+runtime operator and daemon, so treat these diagnostics as sensitive
+operational metadata.
+
 ### T11. Cost and denial of service
 
 Loops are bounded by `maxIterations`, retries by `attempts`, and an opt-in

@@ -10,6 +10,7 @@ import {
 } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { dirname } from "node:path";
+import { Transform } from "node:stream";
 
 /** How the proxy attaches a real provider credential to an upstream request. */
 export type ProxyAuth =
@@ -33,6 +34,19 @@ export interface ProxyConfig {
   /** A host-only JSON credential file, read per request so refreshes need no restart. */
   credentialsFile?: string;
   socketPath?: string;
+  /**
+   * Emit one bounded, redacted JSON line per request to the proxy logger.
+   * Disabled by default.
+   */
+  logRequests?: boolean;
+}
+
+/** Receives one structured proxy diagnostic line without a trailing newline. */
+export type ProxyRequestLogger = (line: string) => void;
+
+/** Optional seams for starting the proxy. */
+export interface StartProxyOptions {
+  log?: ProxyRequestLogger;
 }
 
 /** A listening proxy and its Unix socket. */
@@ -56,6 +70,32 @@ const HOP_BY_HOP = new Set([
 ]);
 
 const TOKEN_HEADERS = ["authorization", "x-api-key", "x-goog-api-key"] as const;
+
+const MAX_REQUEST_LOG_FIELD_CHARS = 512;
+const MAX_REQUEST_LOG_MODEL_CHARS = 200;
+const MAX_REQUEST_LOG_REASONING_CHARS = 200;
+const MAX_REQUEST_LOG_BODY_BYTES = 64 * 1024;
+const MAX_REQUEST_LOG_REASONING_NUMBER = 1_000_000_000;
+const REASONING_STRING_KEYS = new Set([
+  "effort",
+  "type",
+  "summary",
+  "generate_summary",
+  "display",
+]);
+const REASONING_NUMBER_KEYS = new Set([
+  "max_tokens",
+  "maxTokens",
+  "budget_tokens",
+  "budgetTokens",
+]);
+const REASONING_BOOLEAN_KEYS = new Set(["enabled", "exclude"]);
+
+interface RequestDiagnostics {
+  model?: string;
+  effort?: string;
+  reasoning?: Record<string, string | number | boolean>;
+}
 
 interface Upstream {
   request: typeof httpRequest | typeof httpsRequest;
@@ -103,6 +143,109 @@ function parseJSONRecord(value: string | undefined, name: string): Record<string
   return parsed as Record<string, unknown>;
 }
 
+function parseBooleanEnv(value: string | undefined, name: string): boolean {
+  if (value === undefined || value === "") return false;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "1" || normalized === "true") return true;
+  if (normalized === "0" || normalized === "false") return false;
+  throw new Error(`${name} must be "1", "true", "0" or "false"`);
+}
+
+function boundedLogString(value: unknown, maxChars: number): string | undefined {
+  if (typeof value !== "string" || value.length === 0) return undefined;
+  const normalized = value.replace(/[\u0000-\u001f\u007f]/g, "?").slice(0, maxChars);
+  return normalized.length === 0 ? undefined : normalized;
+}
+
+function safeRedactionMarker(secrets: readonly string[]): string {
+  for (let code = 0xe000; code <= 0x10fffd; code += 1) {
+    if (code >= 0xd800 && code <= 0xdfff) continue;
+    const char = String.fromCodePoint(code);
+    if (!secrets.some((secret) => secret.includes(char))) return char.repeat(3);
+  }
+  return "";
+}
+
+function redactSecretsInString(value: string, secrets: readonly string[]): string {
+  const active = secrets.filter((secret) => secret.length > 0);
+  if (active.length === 0) return value;
+  let redacted = value;
+  for (const secret of active) redacted = redacted.split(secret).join("[redacted]");
+  if (active.some((secret) => redacted.includes(secret))) {
+    const marker = safeRedactionMarker(active);
+    redacted = value;
+    for (const secret of active) redacted = redacted.split(secret).join(marker);
+  }
+  return redacted;
+}
+
+function redactSecretsInValue(value: unknown, secrets: readonly string[]): unknown {
+  if (typeof value === "string") return redactSecretsInString(value, secrets);
+  if (Array.isArray(value)) return value.map((entry) => redactSecretsInValue(entry, secrets));
+  if (!isRecord(value)) return value;
+  const redacted: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    redacted[redactSecretsInString(key, secrets)] = redactSecretsInValue(entry, secrets);
+  }
+  return redacted;
+}
+
+function collectReasoningFields(
+  value: unknown,
+  target: Record<string, string | number | boolean>,
+): void {
+  if (!isRecord(value)) return;
+  for (const [key, entry] of Object.entries(value)) {
+    if (REASONING_STRING_KEYS.has(key) && typeof entry === "string") {
+      const bounded = boundedLogString(entry, MAX_REQUEST_LOG_REASONING_CHARS);
+      if (bounded !== undefined) target[key] = bounded;
+      continue;
+    }
+    if (
+      REASONING_NUMBER_KEYS.has(key) &&
+      typeof entry === "number" &&
+      Number.isFinite(entry) &&
+      Math.abs(entry) <= MAX_REQUEST_LOG_REASONING_NUMBER
+    ) {
+      target[key] = entry;
+      continue;
+    }
+    if (REASONING_BOOLEAN_KEYS.has(key) && typeof entry === "boolean") {
+      target[key] = entry;
+    }
+  }
+}
+
+function requestBodyDiagnostics(body: Buffer): RequestDiagnostics {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body.toString("utf8"));
+  } catch {
+    return {};
+  }
+  if (!isRecord(parsed)) return {};
+  const diagnostics: RequestDiagnostics = {};
+  const model = boundedLogString(parsed.model, MAX_REQUEST_LOG_MODEL_CHARS);
+  if (model !== undefined) diagnostics.model = model;
+  const outputConfig = isRecord(parsed.output_config) ? parsed.output_config : undefined;
+  for (const candidate of [
+    outputConfig?.effort,
+    parsed.reasoning_effort,
+    isRecord(parsed.reasoning) ? parsed.reasoning.effort : undefined,
+  ]) {
+    const effort = boundedLogString(candidate, 64);
+    if (effort !== undefined) {
+      diagnostics.effort = effort;
+      break;
+    }
+  }
+  const reasoning: Record<string, string | number | boolean> = {};
+  collectReasoningFields(parsed.reasoning, reasoning);
+  collectReasoningFields(parsed.thinking, reasoning);
+  if (Object.keys(reasoning).length > 0) diagnostics.reasoning = reasoning;
+  return diagnostics;
+}
+
 /** Reads and validates the proxy token, routes and credentials from the environment. */
 export function proxyConfigFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
@@ -113,6 +256,10 @@ export function proxyConfigFromEnvironment(
   }
   const routes = parseJSONRecord(env.FOUNDRY_ROUTES, "FOUNDRY_ROUTES") as Record<string, ProxyRoute>;
   const credentialsFile = env.FOUNDRY_CREDENTIALS_FILE?.trim();
+  const logRequests = parseBooleanEnv(
+    env.FOUNDRY_PROXY_LOG_REQUESTS,
+    "FOUNDRY_PROXY_LOG_REQUESTS",
+  );
   const credentials =
     credentialsFile === undefined || credentialsFile === ""
       ? (parseJSONRecord(env.FOUNDRY_CREDENTIALS, "FOUNDRY_CREDENTIALS") as Record<
@@ -128,6 +275,7 @@ export function proxyConfigFromEnvironment(
       ? {}
       : { credentialsFile }),
     socketPath: env.FOUNDRY_PROXY_SOCKET ?? DEFAULT_PROXY_SOCKET,
+    ...(logRequests ? { logRequests: true } : {}),
   };
   validateProxyConfig(config);
   return config;
@@ -369,6 +517,9 @@ export function validateProxyConfig(config: ProxyConfig): void {
   ) {
     configError("socketPath must be a non-empty string");
   }
+  if (config.logRequests !== undefined && typeof config.logRequests !== "boolean") {
+    configError("logRequests must be a boolean");
+  }
 }
 
 function connectionTokens(headers: IncomingHttpHeaders): Set<string> {
@@ -446,19 +597,69 @@ function sendJSON(response: ServerResponse, status: number, message: string): vo
 /**
  * Handles one proxy request: authenticates the run token, checks the provider
  * and model path, injects the real provider credential and streams the
- * upstream response unchanged.
+ * upstream response unchanged. When `logRequests` is enabled it emits one
+ * bounded, redacted diagnostic line per request.
  */
 export function handleProxyRequest(
   config: ProxyConfig,
   request: IncomingMessage,
   response: ServerResponse,
+  log?: ProxyRequestLogger,
 ): void {
+  const logging = config.logRequests === true && log !== undefined;
+  const startedAt = Date.now();
+  const method = boundedLogString(request.method ?? "GET", 16) ?? "GET";
+  let providerID: string | undefined;
+  let modelPath: string | undefined;
+  let upstreamPath: string | undefined;
+  let credentialSecret: string | undefined;
+  let requestBytes = 0;
+  let responseBytes = 0;
+  let diagnostics: RequestDiagnostics = {};
+  let aborted = false;
+  let logged = false;
+  const finalizeLog = (): void => {
+    if (!logging || logged) return;
+    logged = true;
+    const entry: Record<string, unknown> = {
+      event: "proxy.request",
+      method,
+      ...(providerID === undefined ? {} : { providerID }),
+      ...(modelPath === undefined ? {} : { modelPath }),
+      ...(upstreamPath === undefined ? {} : { upstreamPath }),
+      status: response.headersSent ? response.statusCode : 0,
+      durationMs: Math.max(0, Date.now() - startedAt),
+      requestBytes,
+      responseBytes,
+      ...(aborted ? { aborted: true } : {}),
+      ...diagnostics,
+    };
+    const secrets = [
+      config.token,
+      ...(credentialSecret === undefined ? [] : [credentialSecret]),
+    ];
+    const safeEntry = redactSecretsInValue(entry, secrets);
+    try {
+      log?.(JSON.stringify(safeEntry));
+    } catch {}
+  };
+  if (logging) {
+    response.once("finish", finalizeLog);
+    response.once("close", () => {
+      if (!response.writableEnded) aborted = true;
+      finalizeLog();
+    });
+  }
+
   const match = matchRoute(config, request);
   if ("status" in match) {
     request.resume();
     sendJSON(response, match.status, match.message);
     return;
   }
+  providerID = boundedLogString(match.providerID, 64);
+  modelPath = boundedLogString(match.modelPath, MAX_REQUEST_LOG_FIELD_CHARS);
+  credentialSecret = match.credential;
 
   let upstream: Upstream;
   let target: string;
@@ -467,6 +668,11 @@ export function handleProxyRequest(
     upstream = parseUpstream(match.route.baseURL);
     injectAuth(headers, match.route, match.credential);
     target = buildTarget(match, upstream);
+    const queryIndex = target.indexOf("?");
+    upstreamPath = boundedLogString(
+      queryIndex === -1 ? target : target.slice(0, queryIndex),
+      MAX_REQUEST_LOG_FIELD_CHARS,
+    );
   } catch (error) {
     request.resume();
     sendJSON(response, 502, error instanceof Error ? error.message : "Invalid provider route");
@@ -490,8 +696,27 @@ export function handleProxyRequest(
         const tokens = connectionTokens(responseFromUpstream.headers);
         const responseHeaders = filterHeaders(responseFromUpstream.headers, tokens);
         response.writeHead(responseFromUpstream.statusCode ?? 502, responseHeaders);
-        responseFromUpstream.pipe(response);
-        responseFromUpstream.on("error", () => response.destroy());
+        if (logging) {
+          const responseTap = new Transform({
+            transform(chunk, _encoding, callback) {
+              const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+              responseBytes += buffer.length;
+              callback(null, chunk);
+            },
+          });
+          responseTap.on("error", () => {
+            responseFromUpstream.destroy();
+            response.destroy();
+          });
+          responseFromUpstream.on("error", () => {
+            responseTap.destroy();
+            response.destroy();
+          });
+          responseFromUpstream.pipe(responseTap).pipe(response);
+        } else {
+          responseFromUpstream.on("error", () => response.destroy());
+          responseFromUpstream.pipe(response);
+        }
       },
     );
   } catch (error) {
@@ -519,7 +744,43 @@ export function handleProxyRequest(
   response.on("close", () => {
     if (!response.writableEnded) abortUpstream();
   });
-  request.pipe(upstreamRequest);
+
+  if (logging) {
+    const captureBody =
+      request.method === "POST" || request.method === "PUT" || request.method === "PATCH";
+    const bodyChunks: Buffer[] = [];
+    let bodyBytes = 0;
+    let bodyOverflow = false;
+    const requestTap = new Transform({
+      transform(chunk, _encoding, callback) {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        requestBytes += buffer.length;
+        if (captureBody && !bodyOverflow) {
+          const remaining = MAX_REQUEST_LOG_BODY_BYTES - bodyBytes;
+          if (remaining > 0) {
+            const slice = buffer.length <= remaining ? buffer : buffer.subarray(0, remaining);
+            bodyChunks.push(Buffer.from(slice));
+            bodyBytes += slice.length;
+          }
+          if (buffer.length > remaining) bodyOverflow = true;
+        }
+        callback(null, chunk);
+      },
+      flush(callback) {
+        if (captureBody && !bodyOverflow && bodyBytes > 0) {
+          diagnostics = requestBodyDiagnostics(Buffer.concat(bodyChunks));
+        }
+        callback();
+      },
+    });
+    requestTap.on("error", () => {
+      abortUpstream();
+      response.destroy();
+    });
+    request.pipe(requestTap).pipe(upstreamRequest);
+  } else {
+    request.pipe(upstreamRequest);
+  }
 }
 
 function removeSocket(socketPath: string): void {
@@ -536,13 +797,21 @@ function removeSocket(socketPath: string): void {
  * Any stale socket is replaced. Closing the proxy stops the listener and
  * removes the socket file.
  */
-export async function startProxy(config: ProxyConfig): Promise<RunningProxy> {
+export async function startProxy(
+  config: ProxyConfig,
+  options: StartProxyOptions = {},
+): Promise<RunningProxy> {
   validateProxyConfig(config);
   const socketPath = config.socketPath ?? DEFAULT_PROXY_SOCKET;
+  const writeLog =
+    options.log ??
+    ((line: string) => {
+      process.stderr.write(`${line}\n`);
+    });
   mkdirSync(dirname(socketPath), { recursive: true });
   removeSocket(socketPath);
   const server: HttpServer = createHttpServer((request, response) => {
-    handleProxyRequest(config, request, response);
+    handleProxyRequest(config, request, response, writeLog);
   });
   server.on("clientError", (_error, socket) => socket.destroy());
   await new Promise<void>((resolve, reject) => {
