@@ -301,12 +301,15 @@ per proxy request to the proxy container's stderr (`event: "proxy.request"`).
 Lines include the method, matched provider id, model path, upstream path
 (query omitted), status, duration and request/response body bytes. For JSON
 request bodies up to 64 KiB they also include the top-level `model` string and
-allowlisted effort/reasoning metadata extracted from `output_config.effort`,
-`reasoning_effort`, `reasoning.effort`, `reasoning.summary`,
-`thinking.type` and `thinking.budget_tokens`. Headers, tokens, provider
-credentials, query strings, request bodies, response bodies and other request
-fields are never logged. Field lengths and captured bodies are bounded, and
-logging is off by default.
+allowlisted effort/reasoning metadata: `effort` from `output_config.effort`,
+`reasoning_effort` or `reasoning.effort`, plus string fields
+`effort`/`type`/`summary`/`generate_summary`/`display`, numeric fields
+`max_tokens`/`maxTokens`/`budget_tokens`/`budgetTokens`, and boolean fields
+`enabled`/`exclude` found on top-level `reasoning` or `thinking` objects. Run
+tokens and provider credentials are scrubbed from logged strings. Headers,
+query strings, request bodies, response bodies and all other request fields
+are never logged. Field lengths and captured bodies are bounded, and logging is
+off by default.
 
 The proxy container is removed by `foundry.close()`. To inspect requests during
 an isolated run, follow the proxy container's logs while it is alive

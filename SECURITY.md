@@ -231,6 +231,10 @@ code inside the container, the local
 server API and its tokens (including the control token) are reachable by the
 agent, the proxy key can be used for any allowed model path while the run lives,
 and the container daemon, the registry and a caller-supplied image are trusted.
+Opt-in `runtime.proxy.logRequests` emits bounded JSON request metadata to the
+proxy container's stderr; headers, tokens, credentials, query strings and
+request/response bodies are excluded and tokens/credentials are scrubbed from
+logged strings, but container logs remain sensitive to the daemon operator.
 The packaged default image is pinned by digest; a custom image is trusted exactly
 as supplied and is never pulled. A credential
 source callback is trusted host code: it can read host credentials and must not

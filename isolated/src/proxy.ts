@@ -157,6 +157,25 @@ function boundedLogString(value: unknown, maxChars: number): string | undefined 
   return normalized.length === 0 ? undefined : normalized;
 }
 
+function redactSecretsInString(value: string, secrets: readonly string[]): string {
+  let redacted = value;
+  for (const secret of secrets) {
+    if (secret.length > 0) redacted = redacted.split(secret).join("[redacted]");
+  }
+  return redacted;
+}
+
+function redactSecretsInValue(value: unknown, secrets: readonly string[]): unknown {
+  if (typeof value === "string") return redactSecretsInString(value, secrets);
+  if (Array.isArray(value)) return value.map((entry) => redactSecretsInValue(entry, secrets));
+  if (!isRecord(value)) return value;
+  const redacted: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    redacted[redactSecretsInString(key, secrets)] = redactSecretsInValue(entry, secrets);
+  }
+  return redacted;
+}
+
 function collectReasoningFields(
   value: unknown,
   target: Record<string, string | number | boolean>,
@@ -579,6 +598,7 @@ export function handleProxyRequest(
   let providerID: string | undefined;
   let modelPath: string | undefined;
   let upstreamPath: string | undefined;
+  let credentialSecret: string | undefined;
   let requestBytes = 0;
   let responseBytes = 0;
   let diagnostics: RequestDiagnostics = {};
@@ -600,8 +620,13 @@ export function handleProxyRequest(
       ...(aborted ? { aborted: true } : {}),
       ...diagnostics,
     };
+    const secrets = [
+      config.token,
+      ...(credentialSecret === undefined ? [] : [credentialSecret]),
+    ];
+    const safeEntry = redactSecretsInValue(entry, secrets);
     try {
-      log?.(JSON.stringify(entry));
+      log?.(JSON.stringify(safeEntry));
     } catch {}
   };
   if (logging) {
@@ -620,6 +645,7 @@ export function handleProxyRequest(
   }
   providerID = boundedLogString(match.providerID, 64);
   modelPath = boundedLogString(match.modelPath, MAX_REQUEST_LOG_FIELD_CHARS);
+  credentialSecret = match.credential;
 
   let upstream: Upstream;
   let target: string;

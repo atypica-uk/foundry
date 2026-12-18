@@ -818,6 +818,175 @@ describe("proxy request diagnostics", () => {
     expect(logs[0]).not.toContain(TOKEN);
   });
 
+  it("logs metadata for non-JSON bodies without logging the body", async () => {
+    const logs: string[] = [];
+    const current = await setup({ logRequests: true }, { log: (line) => logs.push(line) });
+    const body = "plain-secret-body";
+    upstream!.respond((_request, write) => write("ok"));
+
+    const response = await proxyRequest(current.socketPath!, "/openai/chat/completions", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        "content-type": "text/plain",
+      },
+      body,
+    });
+    await waitForLogs(logs, 1);
+
+    expect(response.status).toBe(200);
+    expect(logs).toHaveLength(1);
+    const entry = JSON.parse(logs[0]!) as Record<string, unknown>;
+    expect(entry).toMatchObject({
+      event: "proxy.request",
+      providerID: "openai",
+      status: 200,
+      requestBytes: Buffer.byteLength(body),
+      responseBytes: 2,
+    });
+    expect(entry).not.toHaveProperty("model");
+    expect(logs[0]).not.toContain(body);
+  });
+
+  it("scrubs the run token from echoed model metadata", async () => {
+    const logs: string[] = [];
+    const current = await setup({ logRequests: true }, { log: (line) => logs.push(line) });
+    upstream!.respond((_request, write) => write("ok"));
+
+    const response = await proxyRequest(current.socketPath!, "/openai/chat/completions", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ model: `gpt-4o-${TOKEN}` }),
+    });
+    await waitForLogs(logs, 1);
+
+    expect(response.status).toBe(200);
+    expect(logs).toHaveLength(1);
+    const entry = JSON.parse(logs[0]!) as Record<string, unknown>;
+    expect(entry.model).toBe("gpt-4o-[redacted]");
+    expect(logs[0]).not.toContain(TOKEN);
+  });
+
+  it("logs upstream connection failures as 502 without leaking request data", async () => {
+    const sockets = mkdtempSync(join(root, "run-"));
+    const logs: string[] = [];
+    const current: ProxyConfig = {
+      token: TOKEN,
+      socketPath: join(sockets, "proxy.sock"),
+      logRequests: true,
+      credentials: { openai: "real-openai-key" },
+      routes: {
+        openai: {
+          baseURL: `unix:${join(sockets, "missing.sock")}`,
+          auth: { type: "bearer" },
+          modelPaths: ["/chat/completions"],
+        },
+      },
+    };
+    proxy = await startProxy(current, { log: (line) => logs.push(line) });
+    const body = JSON.stringify({
+      model: "gpt-4o",
+      messages: [{ role: "user", content: "upstream-secret" }],
+    });
+
+    const response = await proxyRequest(current.socketPath!, "/openai/chat/completions", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        "content-type": "application/json",
+      },
+      body,
+    });
+    await waitForLogs(logs, 1);
+
+    expect(response.status).toBe(502);
+    expect(logs).toHaveLength(1);
+    const entry = JSON.parse(logs[0]!) as Record<string, unknown>;
+    expect(entry).toMatchObject({
+      event: "proxy.request",
+      providerID: "openai",
+      status: 502,
+      requestBytes: Buffer.byteLength(body),
+    });
+    expect(logs[0]).not.toContain("upstream-secret");
+    expect(logs[0]).not.toContain("real-openai-key");
+    expect(logs[0]).not.toContain(TOKEN);
+  });
+
+  it("logs aborted response streams without response body data", async () => {
+    const logs: string[] = [];
+    const current = await setup({ logRequests: true }, { log: (line) => logs.push(line) });
+    upstream!.respond(async (_request, write, response) => {
+      write("stream-secret-chunk");
+      while (!response.destroyed) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    });
+    const request = httpRequest({
+      socketPath: current.socketPath,
+      path: "/openai/chat/completions",
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        "content-type": "application/json",
+      },
+    });
+    request.on("error", () => undefined);
+    const responsePromise = new Promise<import("node:http").IncomingMessage>(
+      (resolve, reject) => {
+        request.once("response", resolve);
+        request.once("error", reject);
+      },
+    );
+    request.end(JSON.stringify({ complete: true }));
+
+    const response = await responsePromise;
+    await new Promise<void>((resolve) => response.once("data", () => resolve()));
+    response.destroy();
+    await waitForLogs(logs, 1);
+
+    expect(logs).toHaveLength(1);
+    const entry = JSON.parse(logs[0]!) as Record<string, unknown>;
+    expect(entry).toMatchObject({
+      event: "proxy.request",
+      providerID: "openai",
+      status: 200,
+      aborted: true,
+    });
+    expect(logs[0]).not.toContain("stream-secret-chunk");
+  });
+
+  it("counts bytes across streamed response chunks", async () => {
+    const logs: string[] = [];
+    const current = await setup({ logRequests: true }, { log: (line) => logs.push(line) });
+    upstream!.respond(async (_request, write) => {
+      write("first-secret;");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      write("second-secret;");
+    });
+    let chunks = 0;
+
+    const response = await proxyRequest(current.socketPath!, "/openai/chat/completions", {
+      headers: { authorization: `Bearer ${TOKEN}` },
+      onChunk: () => {
+        chunks += 1;
+      },
+    });
+    await waitForLogs(logs, 1);
+
+    expect(response.status).toBe(200);
+    expect(response.body).toBe("first-secret;second-secret;");
+    expect(chunks).toBeGreaterThanOrEqual(2);
+    expect(logs).toHaveLength(1);
+    const entry = JSON.parse(logs[0]!) as Record<string, unknown>;
+    expect(entry.responseBytes).toBe(Buffer.byteLength("first-secret;second-secret;"));
+    expect(logs[0]).not.toContain("first-secret");
+    expect(logs[0]).not.toContain("second-secret");
+  });
+
   it("parses the opt-in logging flag from the proxy environment", () => {
     const routes = {
       acme: {
