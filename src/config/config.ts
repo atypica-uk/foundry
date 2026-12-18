@@ -49,6 +49,11 @@ export interface IsolatedRuntimeOptions {
   proxy?: {
     providerBaseURLs?: Record<string, string>;
     credentials?: Record<string, string | CredentialSource>;
+    /**
+     * Emit one bounded, redacted JSON diagnostic line per proxy request to
+     * the proxy container's stderr. Defaults to `false`.
+     */
+    logRequests?: boolean;
   };
   /**
    * Model metadata for plugin-provided routes and explicit unlisted providers,

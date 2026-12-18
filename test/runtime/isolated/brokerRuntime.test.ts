@@ -178,6 +178,7 @@ class TestRuntime {
       controlToken: "control-token",
       brokerToken: "broker-token-secret",
       sidecarToken: this.token,
+      proxyLogRequests: false,
       broker: { mode: "sidecar", memoryMb: 512, cpus: 1, pidsLimit: 256 },
       pricing: { onUnknownCost: "warn" },
       routes: {},

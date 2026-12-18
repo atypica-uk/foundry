@@ -816,6 +816,7 @@ export function generateProxyEnvironment(resolved: ResolvedIsolatedConfig): stri
     `FOUNDRY_PROXY_TOKEN=${resolved.proxyToken}`,
     `FOUNDRY_ROUTES=${JSON.stringify(routes)}`,
     `FOUNDRY_CREDENTIALS_FILE=${CONTAINER_CREDENTIALS_FILE}`,
+    ...(resolved.proxyLogRequests ? ["FOUNDRY_PROXY_LOG_REQUESTS=1"] : []),
   ]
     .map((line) => `${line}\n`)
     .join("");

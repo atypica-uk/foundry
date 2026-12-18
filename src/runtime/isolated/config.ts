@@ -186,6 +186,8 @@ export interface ResolvedIsolatedConfig {
   brokerToken?: string;
   /** The broker sidecar token; present only when brokered tools are configured. */
   sidecarToken?: string;
+  /** Whether the proxy emits bounded, redacted per-request diagnostics. */
+  proxyLogRequests: boolean;
   /** The resolved broker execution mode and sidecar resource limits. */
   broker: ResolvedBrokerRuntimeOptions;
   /** What the runtime does when a selected model declares no price. */
@@ -924,6 +926,11 @@ export function resolveIsolatedConfig(
     DEFAULT_CONTAINER_COMMAND,
   );
 
+  const logRequests = assertBooleanOption(
+    "proxy.logRequests",
+    options.proxy?.logRequests,
+    false,
+  );
   const explicitCredentials = (options.proxy?.credentials ?? {}) as Record<string, unknown>;
   for (const [providerID, value] of Object.entries(explicitCredentials)) {
     assertCredentialSource(providerID, value);
@@ -1096,6 +1103,7 @@ export function resolveIsolatedConfig(
         }),
     ...(skills === undefined ? {} : { skills }),
     ...(extraPlugins === undefined ? {} : { extraPlugins }),
+    proxyLogRequests: logRequests,
     routes,
     credentials,
     broker,

@@ -4,10 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
+  proxyConfigFromEnvironment,
   startProxy,
   type ProxyAuth,
   type ProxyConfig,
   type RunningProxy,
+  type StartProxyOptions,
 } from "../../isolated/src/proxy";
 
 interface CapturedRequest {
@@ -187,10 +189,16 @@ afterEach(async () => {
   upstream = undefined;
 });
 
-async function setup(overrides: Partial<ProxyConfig> = {}): Promise<ProxyConfig> {
+async function setup(
+  overrides: Partial<ProxyConfig> = {},
+  proxyOptions: StartProxyOptions = {},
+): Promise<ProxyConfig> {
   const sockets = mkdtempSync(join(root, "run-"));
   upstream = await startUpstream(join(sockets, "upstream.sock"));
-  proxy = await startProxy(config({ socketPath: join(sockets, "proxy.sock"), ...overrides }));
+  proxy = await startProxy(
+    config({ socketPath: join(sockets, "proxy.sock"), ...overrides }),
+    proxyOptions,
+  );
   return config({ socketPath: join(sockets, "proxy.sock"), ...overrides });
 }
 
@@ -636,5 +644,202 @@ describe("proxy bodies, upstream errors and startup validation", () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     expect(upstream!.closed).toContain("/chat/completions");
+  });
+});
+
+async function waitForLogs(logs: string[], count: number): Promise<void> {
+  const deadline = Date.now() + 1_000;
+  while (logs.length < count && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+describe("proxy request diagnostics", () => {
+  it("stays disabled by default", async () => {
+    const logs: string[] = [];
+    const current = await setup({}, { log: (line) => logs.push(line) });
+
+    const response = await proxyRequest(current.socketPath!, "/openai/chat/completions", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ model: "gpt-4o", input: "secret" }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(logs).toEqual([]);
+  });
+
+  it("logs bounded request metadata without tokens, credentials or bodies", async () => {
+    const logs: string[] = [];
+    const current = await setup({ logRequests: true }, { log: (line) => logs.push(line) });
+    const responseBody = JSON.stringify({ ok: true, secret: "response-secret" });
+    upstream!.respond((_request, write, response) => {
+      response.setHeader("content-type", "application/json");
+      write(responseBody);
+    });
+    const requestBody = JSON.stringify({
+      model: "gpt-4o",
+      reasoning_effort: "high",
+      output_config: { effort: "high" },
+      messages: [{ role: "user", content: "request-secret-prompt" }],
+    });
+
+    const response = await proxyRequest(
+      current.socketPath!,
+      `/openai/chat/completions?key=${TOKEN}`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          "content-type": "application/json",
+        },
+        body: requestBody,
+      },
+    );
+    await waitForLogs(logs, 1);
+
+    expect(response.status).toBe(200);
+    expect(logs).toHaveLength(1);
+    const entry = JSON.parse(logs[0]!) as Record<string, unknown>;
+    expect(entry).toMatchObject({
+      event: "proxy.request",
+      method: "POST",
+      providerID: "openai",
+      modelPath: "/chat/completions",
+      upstreamPath: "/chat/completions",
+      status: 200,
+      requestBytes: Buffer.byteLength(requestBody),
+      responseBytes: Buffer.byteLength(responseBody),
+      model: "gpt-4o",
+      effort: "high",
+    });
+    expect(entry.durationMs).toEqual(expect.any(Number));
+    const serialized = logs.join("\n");
+    expect(serialized).not.toContain(TOKEN);
+    expect(serialized).not.toContain("real-openai-key");
+    expect(serialized).not.toContain("request-secret-prompt");
+    expect(serialized).not.toContain("response-secret");
+    expect(serialized).not.toContain("key=");
+  });
+
+  it("redacts query credentials and logs allowlisted reasoning fields", async () => {
+    const logs: string[] = [];
+    const current = await setup({ logRequests: true }, { log: (line) => logs.push(line) });
+    upstream!.respond((_request, write) => write("ok"));
+    const requestBody = JSON.stringify({
+      model: "claude-sonnet",
+      output_config: { effort: "high" },
+      thinking: {
+        type: "enabled",
+        budget_tokens: 4096,
+        secret: "thinking-secret",
+      },
+      messages: [{ role: "user", content: "query-secret" }],
+    });
+
+    const response = await proxyRequest(
+      current.socketPath!,
+      `/google/models/claude-sonnet:generateContent?key=${TOKEN}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: requestBody,
+      },
+    );
+    await waitForLogs(logs, 1);
+
+    expect(response.status).toBe(200);
+    expect(logs).toHaveLength(1);
+    const entry = JSON.parse(logs[0]!) as Record<string, unknown>;
+    expect(entry).toMatchObject({
+      event: "proxy.request",
+      providerID: "google",
+      modelPath: "/models/claude-sonnet:generateContent",
+      upstreamPath: "/models/claude-sonnet:generateContent",
+      status: 200,
+      model: "claude-sonnet",
+      effort: "high",
+      reasoning: { type: "enabled", budget_tokens: 4096 },
+    });
+    const serialized = logs.join("\n");
+    expect(serialized).not.toContain(TOKEN);
+    expect(serialized).not.toContain("real-google-key");
+    expect(serialized).not.toContain("query-secret");
+    expect(serialized).not.toContain("thinking-secret");
+    expect(serialized).not.toContain("key=");
+  });
+
+  it("bounds oversized request diagnostics", async () => {
+    const logs: string[] = [];
+    const current = await setup({ logRequests: true }, { log: (line) => logs.push(line) });
+    upstream!.respond((_request, write) => write("ok"));
+    const requestBody = JSON.stringify({
+      model: "gpt-4o",
+      messages: [{ role: "user", content: `${"x".repeat(80 * 1024)}body-secret` }],
+    });
+
+    const response = await proxyRequest(current.socketPath!, "/openai/chat/completions", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        "content-type": "application/json",
+      },
+      body: requestBody,
+    });
+    await waitForLogs(logs, 1);
+
+    expect(response.status).toBe(200);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]!.length).toBeLessThan(4_096);
+    expect(logs[0]).not.toContain("body-secret");
+    const entry = JSON.parse(logs[0]!) as Record<string, unknown>;
+    expect(entry.requestBytes).toBe(Buffer.byteLength(requestBody));
+    expect(entry).not.toHaveProperty("model");
+  });
+
+  it("logs rejected requests without exposing the rejected token", async () => {
+    const logs: string[] = [];
+    const current = await setup({ logRequests: true }, { log: (line) => logs.push(line) });
+    const wrongToken = "wrong-secret-token";
+
+    const response = await proxyRequest(current.socketPath!, "/openai/chat/completions", {
+      headers: { authorization: `Bearer ${wrongToken}` },
+    });
+    await waitForLogs(logs, 1);
+
+    expect(response.status).toBe(401);
+    expect(logs).toHaveLength(1);
+    const entry = JSON.parse(logs[0]!) as Record<string, unknown>;
+    expect(entry).toMatchObject({ event: "proxy.request", method: "GET", status: 401 });
+    expect(logs[0]).not.toContain(wrongToken);
+    expect(logs[0]).not.toContain(TOKEN);
+  });
+
+  it("parses the opt-in logging flag from the proxy environment", () => {
+    const routes = {
+      acme: {
+        baseURL: "https://acme.test/v1",
+        auth: { type: "none" },
+        modelPaths: ["/chat"],
+      },
+    };
+    const env = {
+      FOUNDRY_PROXY_TOKEN: TOKEN,
+      FOUNDRY_ROUTES: JSON.stringify(routes),
+      FOUNDRY_CREDENTIALS: "{}",
+    };
+    expect(proxyConfigFromEnvironment(env).logRequests).toBeUndefined();
+    expect(
+      proxyConfigFromEnvironment({ ...env, FOUNDRY_PROXY_LOG_REQUESTS: "1" }).logRequests,
+    ).toBe(true);
+    expect(
+      proxyConfigFromEnvironment({ ...env, FOUNDRY_PROXY_LOG_REQUESTS: "false" }).logRequests,
+    ).toBeUndefined();
+    expect(() =>
+      proxyConfigFromEnvironment({ ...env, FOUNDRY_PROXY_LOG_REQUESTS: "yes" }),
+    ).toThrow(/FOUNDRY_PROXY_LOG_REQUESTS/);
   });
 });

@@ -89,6 +89,7 @@ function makeResolved(overrides: Partial<ResolvedIsolatedConfig> = {}): Resolved
       },
     },
     credentials: { openai: "sk-provider-secret" },
+    proxyLogRequests: false,
     broker: { mode: "host", memoryMb: 512, cpus: 1, pidsLimit: 256 },
     pricing: { onUnknownCost: "warn" },
     containerName: "foundry-abc123-agent",
@@ -750,6 +751,16 @@ describe("startContainerSet", () => {
     expect(env.FOUNDRY_CREDENTIALS).toBeUndefined();
     expect(env.FOUNDRY_CREDENTIALS_FILE).toBe(
       "/run/foundry-secrets/credentials.json",
+    );
+    expect(env.FOUNDRY_PROXY_LOG_REQUESTS).toBeUndefined();
+  });
+
+  it("writes the proxy request logging flag only when opted in", () => {
+    expect(generateProxyEnvironment(makeResolved({ proxyLogRequests: false }))).not.toContain(
+      "FOUNDRY_PROXY_LOG_REQUESTS",
+    );
+    expect(generateProxyEnvironment(makeResolved({ proxyLogRequests: true }))).toContain(
+      "FOUNDRY_PROXY_LOG_REQUESTS=1\n",
     );
   });
 
