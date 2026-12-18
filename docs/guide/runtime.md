@@ -64,6 +64,12 @@ or pass `{ mode: "embedded" }`:
 const foundry = await createFoundry({ modelPolicy, agents: [agent] });
 ```
 
+Embedded hosts are created with OpenCode's file watcher disabled. Project
+configuration, instructions and skills are still read when the host boots, but
+changes require a new `createFoundry` rather than a live reload, and
+`close()` cannot leave watcher handles keeping the Node process alive after an
+embedded run.
+
 **Client.** Connect to an external OpenCode server via `@opencode/client` (an
 optional peer dependency). Pass `{ mode: "client", baseURL, headers? }`; the
 foundation adapts the client's session/event surface onto the runtime. In client

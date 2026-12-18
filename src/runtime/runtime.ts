@@ -305,7 +305,10 @@ export async function createHost(
   try {
     if (mode === "embedded") {
       const { OpenCode } = await import("@opencode/sdk");
-      const host = await OpenCode.create({ plugins: [plugin as never] });
+      const host = await OpenCode.create({
+        plugins: [plugin as never],
+        fs: { filewatcher: false },
+      });
       return adaptEmbeddedToHost(host);
     }
     const clientOptions = options && options.mode === "client" ? options : undefined;

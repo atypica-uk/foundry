@@ -1,9 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   adaptClientToHost,
   adaptEmbeddedToHost,
+  createHost,
   type EmbeddedLike,
 } from "../../src/runtime/runtime";
+
+const openCodeCreate = vi.hoisted(() => vi.fn());
+
+vi.mock("@opencode/sdk", () => ({ OpenCode: { create: openCodeCreate } }));
 
 function fakeClient() {
   const seen: Array<{ method: string; input: unknown }> = [];
@@ -334,5 +339,24 @@ describe("adaptEmbeddedToHost", () => {
     expect(host.sessions.remove).toBeUndefined();
     expect(host.sessions.get).toBeUndefined();
     expect(host.sessions.interrupt).toBeUndefined();
+  });
+});
+
+describe("createHost", () => {
+  it("disables OpenCode file watchers for the embedded host", async () => {
+    const { embedded, seen } = fakeEmbedded();
+    openCodeCreate.mockReset();
+    openCodeCreate.mockResolvedValue(embedded);
+    const plugin = { id: "foundry.bridge", async setup() {} };
+
+    const host = await createHost(undefined, plugin);
+    await host.close();
+
+    expect(openCodeCreate).toHaveBeenCalledTimes(1);
+    expect(openCodeCreate).toHaveBeenCalledWith({
+      plugins: [plugin],
+      fs: { filewatcher: false },
+    });
+    expect(seen).toEqual([{ method: "close" }]);
   });
 });
