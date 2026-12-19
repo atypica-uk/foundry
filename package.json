@@ -70,7 +70,7 @@
   "devDependencies": {
     "@opencode/client": "latest",
     "@opencode/sdk": "latest",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "tsup": "^9.0.0",
     "typedoc": "^0.28.20",
     "typedoc-plugin-markdown": "~4.14.1",
