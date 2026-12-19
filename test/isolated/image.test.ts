@@ -301,7 +301,7 @@ describe("isolated image", () => {
     const dockerfile = readFileSync(join(isolatedRoot, "Dockerfile"), "utf8");
     const mise = readFileSync(join(repoRoot, "mise.toml"), "utf8");
 
-    expect(pkg.dependencies["@opencode/server"]).toBe("2.5.0");
+    expect(pkg.dependencies["@opencode/server"]).toBe("2.5.1");
     expect(pkg.dependencies.effect).toBe("4.1.0");
     expect(pkg.scripts.build).toContain("tsc -p tsconfig.json");
 
