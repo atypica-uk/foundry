@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@opencode/server": "2.5.1",
-    "effect": "4.1.0"
+    "effect": "4.2.2"
   },
   "devDependencies": {
     "@types/node": "26.6.12",
