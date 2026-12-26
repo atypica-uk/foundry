@@ -11,7 +11,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@opencode/server": "2.5.1",
+    "@opencode/server": "2.6.7",
     "effect": "4.1.0"
   },
   "devDependencies": {
